@@ -4,14 +4,18 @@ Common operational procedures. No explanations — just the commands.
 
 ---
 
-## Update a Stack
+## Update Containers
+
+Monthly window, order, tag classes and verification: [wiki/Update-Strategy.md](wiki/Update-Strategy.md#update-window-monthly-manual).
 
 ```bash
-cd ~/stacks/<stack>
-docker compose pull
-docker compose up -d
-docker compose logs -f --tail 50
+sudo verify-backup.sh
+check-container-updates                                     # pull/up commands per container
+docker ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}'    # a bare image ID instead of the tag = old image still running
+docker image prune                                          # only after verification
 ```
+
+Nextcloud: update the whole stack at once (`docker compose pull && docker compose up -d`), not per service.
 
 ---
 
@@ -271,9 +275,9 @@ If it fails: `docker compose down`, put `db.before-restore` back, `docker compos
 
 ## Restore from Offsite (restic)
 
-For the case where the Pi and/or the backup HDD are gone. Untested end to end — the steps follow restic's documented behaviour and the scripts.
+For the case where the Pi and/or the backup HDD are gone. Repository access with the offline key stick alone was tested on 2026-10-30; the restore itself is untested — the steps follow restic's documented behaviour and the scripts.
 
-Needed from outside Mnemosyne: repository address (`RESTIC_REPOSITORY`), the restic password, and an SSH key accepted by the Storage Box.
+Needed from outside Mnemosyne: repository address (`RESTIC_REPOSITORY`), the restic password, and an SSH key accepted by the Storage Box. All three are on the [Offline Key Stick](#offline-key-stick).
 
 1. Prepare a drive and mount it at `/mnt/backup` (ext4, UUID in `/etc/fstab`, `nofail`).
 2. Install restic, then restore the newest day as root. The snapshot stores absolute paths, so `--target /` writes straight back to `/mnt/backup/<YYYY-MM-DD>/`:
@@ -323,7 +327,7 @@ docker cp caddy:/data/caddy/pki/authorities/local/root.crt ~/caddy-root.crt
 
 **Android:** Copy via Syncthing or ADB → Settings → Security → Install certificate → CA certificate. Use Brave or Chrome for `.home` access — Firefox on Android uses its own certificate store and ignores the system CA.
 
-**CachyOS:** `trust extract-compat` after adding the cert to the system trust store. Electron apps (VSCodium, Bitwarden desktop) ignore the system CA — add to the NSS database: `certutil -d sql:$HOME/.pki/nssdb -A -t "CT,," -n "Caddy Local CA" -i ~/caddy-root.crt`.
+**CachyOS:** `sudo install -m 644 ~/caddy-root.crt /etc/ca-certificates/trust-source/anchors/caddy-mnemosyne.crt && sudo update-ca-trust`. Mobile workstations also need the Zephyros root (`caddy-zephyros.crt`), see [wiki/Caddy.md](wiki/Caddy.md#import-per-platform). Electron apps (VSCodium, Bitwarden desktop) ignore the system CA — add to the NSS database: `certutil -d sql:$HOME/.pki/nssdb -A -t "CT,," -n "Caddy Local CA" -i ~/caddy-root.crt`.
 
 ---
 
@@ -437,30 +441,136 @@ The file is copied, not symlinked: a git pull must never change sshd config. Aft
 
 ## Emergency SSH Key
 
-For the case that every client (workstations, phone) is lost at once. Passphrase-protected ed25519 key, private part offline only (USB stick off-site, passphrase on paper stored separately), public part in `authorized_keys` of `<user>` on every host. Never loaded into an agent, never kept on a workstation or in the password manager (its SSH key item type strips the passphrase on import).
+For the case that every client (workstations, phone) is lost at once. Passphrase-protected ed25519 key, private part only on the LUKS-encrypted USB stick `homelab-keys` (off-site; LUKS passphrase and key passphrase on paper, stored separately), public part in `authorized_keys` of `<user>` on every host. Never loaded into an agent, never kept on a workstation or in the password manager (its SSH key item type strips the passphrase on import).
 
-Use it (fish, from any machine with OpenSSH; no repo config, no agent needed):
+Open and lock the stick (fish):
 
 ```fish
-ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -i <key-file> <user>@<host-ip>
+sudo cryptsetup open /dev/disk/by-label/homelab-keys homelab-keys; and sudo mount /dev/mapper/homelab-keys /mnt/keys
+sudo umount /mnt/keys; and sudo cryptsetup close homelab-keys
 ```
 
-Create or rotate, on a workstation (fish). The key lives in tmpfs only:
+Use it (from any machine with OpenSSH; no repo config, no agent needed):
 
 ```fish
-set -g d (mktemp -d /run/user/(id -u)/emergency.XXXX)
-env SSH_ASKPASS_REQUIRE=never ssh-keygen -t ed25519 -a 100 -C emergency@homelab-<yyyy-mm> -f $d/id_ed25519_emergency
+ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -i /mnt/keys/homelab/id_ed25519_emergency <user>@<host-ip>
+```
+
+Create or rotate, with the stick open. Generate the key directly on the stick: a key kept in tmpfs "until copied" is gone after the next reboot.
+
+```fish
+env SSH_ASKPASS_REQUIRE=never ssh-keygen -t ed25519 -a 100 -C emergency@homelab-<yyyy-mm-dd> -f /mnt/keys/homelab/id_ed25519_emergency
+# replace the previous key's line (old comment) and append the new one, on every host
 for h in mnemosyne boreas hephaestus zephyros daidalos
-    ssh $h 'cat >> ~/.ssh/authorized_keys' < $d/id_ed25519_emergency.pub
+    ssh $h 'echo "$(hostname): removing $(grep -c " emergency@homelab-<old-date>$" ~/.ssh/authorized_keys) old line(s)"; sed -i "/ emergency@homelab-<old-date>\$/d" ~/.ssh/authorized_keys && cat >> ~/.ssh/authorized_keys' < /mnt/keys/homelab/id_ed25519_emergency.pub
 end
 for ip in <host-ips>
-    env SSH_ASKPASS_REQUIRE=never ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -i $d/id_ed25519_emergency <user>@$ip true; and echo "$ip ok"
+    env SSH_ASKPASS_REQUIRE=never ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -i /mnt/keys/homelab/id_ed25519_emergency <user>@$ip true; and echo "$ip ok"
 end
-# copy the private key to the USB stick, check the copy with ssh-keygen -lf, then:
-rm -r $d
 ```
 
-On rotation, delete the old key's line (comment `emergency@homelab-…`) from `authorized_keys` on every host. Test once a year with the copy from the USB stick: one login per host, then check the fingerprint in `journalctl -t sshd-session | grep "Accepted publickey"`.
+`ssh-keygen -y -f <key>` proves the file and its passphrase (`-lf` does not ask, it only reads the public part). Test once a year: one login per host, then check the fingerprint in `journalctl -t sshd-session | grep "Accepted publickey"`.
+
+---
+
+## Offline Key Stick
+
+Everything needed when Mnemosyne, the backup HDD and every client are gone, on the stick `homelab-keys` (GPT, LUKS2, ext4 inside). Gitea and this runbook live on Mnemosyne, so `README.txt` on the stick repeats the restore commands. Open and lock it as in [Emergency SSH Key](#emergency-ssh-key).
+
+| File in `/mnt/keys/homelab/` | Source |
+|---|---|
+| `password` | Mnemosyne `/root/.config/restic/password` |
+| `restic-offsite.env` | Mnemosyne `/etc/restic/` — repository address; its paths are Mnemosyne's |
+| `hetzner_storagebox`, `.pub` | Mnemosyne `~/.ssh/` |
+| `id_ed25519_emergency`, `.pub` | [Emergency SSH Key](#emergency-ssh-key) |
+| `aegis-backup-<date>.json` | Aegis export, encrypted |
+| `recovery-codes.txt` | one-time codes of the external accounts, one value per line |
+| `README.txt` | file list and restore commands, no secrets |
+
+Before writing anything: `findmnt /mnt/keys` must show `/dev/mapper/homelab-keys`. Without the stick mounted, `/mnt/keys` is a plain directory on the workstation's unencrypted root, and btrfs snapshots keep whatever lands there.
+
+Prove the restore set with the stick alone (fish, any Linux with restic). Read-only; `--no-cache` because the env file points `RESTIC_CACHE_DIR` at Mnemosyne's path:
+
+```fish
+bash -euo pipefail -c '
+set -a; . /mnt/keys/homelab/restic-offsite.env; set +a
+h=${RESTIC_REPOSITORY#sftp:}; h=${h%%:*}
+restic -r "$RESTIC_REPOSITORY" --password-file /mnt/keys/homelab/password --no-lock --no-cache \
+  -o "sftp.command=ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -i /mnt/keys/homelab/hetzner_storagebox -p 23 $h -s sftp" \
+  snapshots --latest 1
+'
+```
+
+Expected: the snapshot of this morning, host `Mnemosyne`, path `/mnt/backup`. The first connection asks to accept the Storage Box host key.
+
+Refresh the restic files after a password or key rotation (fish, stick open):
+
+```fish
+ssh -t mnemosyne 'install -d -m 700 ~/keys-export && sudo install -m 600 -o <user> -g <user> /root/.config/restic/password /etc/restic/restic-offsite.env ~/keys-export/ && install -m 600 ~/.ssh/hetzner_storagebox ~/.ssh/hetzner_storagebox.pub ~/keys-export/'
+scp 'mnemosyne:keys-export/*' /mnt/keys/homelab/
+ssh mnemosyne 'rm -r ~/keys-export'
+```
+
+Refresh the Aegis export (after adding 2FA accounts; delete the older file on the stick):
+
+```fish
+set f (ssh mnemosyne 'ls -t /mnt/codex/syncthing/aegis/aegis-*.json | head -1')
+scp "mnemosyne:$f" /mnt/keys/homelab/; and chmod 600 /mnt/keys/homelab/(basename $f)
+grep -q '"slots": *null' /mnt/keys/homelab/(basename $f); and echo UNENCRYPTED; or echo encrypted
+```
+
+Set up an additional or replacement stick, with the current stick open at `/mnt/keys` (fish). Same LUKS label, so every command above works with either stick. Type `YES` in capitals at the prompt:
+
+```fish
+bash -euo pipefail -c '
+D=/dev/sdX    # the NEW stick: lsblk -o NAME,SIZE,MODEL,TRAN
+[ "$(lsblk -dno TRAN $D)" = usb ] || { echo "$D is not a USB device - stop"; exit 1; }
+findmnt -S ${D}1 >/dev/null && udisksctl unmount -b ${D}1
+sudo wipefs -a $D
+sudo parted -s $D mklabel gpt mkpart keys 1MiB 100%
+sudo udevadm settle
+sudo cryptsetup luksFormat --type luks2 --pbkdf argon2id --pbkdf-memory 262144 --label homelab-keys ${D}1
+sudo cryptsetup open ${D}1 homelab-keys-new
+sudo mkfs.ext4 -q -L keys /dev/mapper/homelab-keys-new
+sudo mkdir -p /mnt/keys-new
+sudo mount /dev/mapper/homelab-keys-new /mnt/keys-new
+rsync -a /mnt/keys/homelab/ /mnt/keys-new/homelab/
+sync
+ls -l /mnt/keys-new/homelab
+'
+```
+
+`--pbkdf-memory 262144` (256 MiB) keeps the stick unlockable on a Pi 3 or the uConsole; the default is sized for the machine that formats it. Then test the new stick on its own: lock the old one, `sudo umount /mnt/keys-new; and sudo mount /dev/mapper/homelab-keys-new /mnt/keys`, run the snapshot test, lock with `sudo umount /mnt/keys; and sudo cryptsetup close homelab-keys-new`.
+
+Once a year, for every stick: snapshot test, `ssh-keygen -y -f /mnt/keys/homelab/id_ed25519_emergency`, Aegis export not older than the last vault change. Reading the stick also refreshes its flash cells.
+
+---
+
+## Enable Shelly Authentication
+
+All Shellys share one password (Gen2+: digest auth, fixed user `admin`). Readers: shelly-exporter (monitoring stack) and Galatea. Both accept the password before the devices require it, so the order below never cuts them off. Order matters: clients first, devices second, the printer plug last and only while the printer is idle.
+
+1. Generate a password without `$` (Compose would interpolate it): `openssl rand -hex 16`. Store it in Vaultwarden.
+2. On Mnemosyne, set `SHELLY_PASSWORD=<value>` in `~/stacks/monitoring/.env` and `~/stacks/galatea/.env`, then apply both (if the change is not part of a deploy that recreates them anyway):
+
+```bash
+cd ~/stacks/monitoring && docker compose up -d shelly-exporter
+cd ~/stacks/galatea && docker compose up -d
+docker exec shelly-exporter printenv SHELLY_PASSWORD | wc -c   # 33 = 32 hex + newline
+docker exec galatea printenv SHELLY_PASSWORD | wc -c
+```
+
+3. Per device, in its web UI (`http://<ip>` → Settings → Authentication): enable, same password. Battery H&T sensors only answer while awake (press the button). Then check that it requires auth and the exporter still reads it:
+
+```bash
+curl -s http://<ip>/rpc/Shelly.GetDeviceInfo | jq .auth_en            # true (this call stays open by design)
+curl -s -o /dev/null -w '%{http_code}\n' "http://<ip>/rpc/Shelly.GetStatus"   # 401 without password
+curl -s "http://localhost:9090/api/v1/query" --data-urlencode 'query=shelly_device_online{host="<ip>"}' | jq '.data.result[].value[1]'   # "1"
+```
+
+4. Galatea: after the plug and the BLU gateway, open the UI and check that plug and climate show values. A wrong password shows as "Plug does not answer".
+
+Roll back a device: Settings → Authentication → disable. Lost password: factory reset of that device.
 
 ---
 

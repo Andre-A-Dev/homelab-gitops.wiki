@@ -53,6 +53,7 @@ All internal `.home` domains require the Caddy root certificate to be imported o
 | Prusa Exporter | `9118` | PrusaLink: temps, state, job progress (Pygmalion MK4S) |
 
 > Prometheus (`9090`) and all exporters are internal only. Never expose these ports externally.
+> `prometheus.home` answers write requests to the lifecycle API (`/-/*`) with `403` for every client.
 
 ---
 
@@ -90,6 +91,7 @@ Devices on the remote's network without Tailscale can access all `.home` service
 |---|---|
 | `pihole.home`, `pihole-zephyros.home` | Local Pi-hole admin, not proxied |
 | `immich.home` | Proxied directly to the Tailscale IP (the DNS chain would loop back) |
+| `prometheus.home`, `alertmanager.home`, `alloy.home` | Read-only: only `GET`/`HEAD` pass, anything else gets `403` (no login of their own; blocks `/-/quit` and new silences) |
 | all other Mnemosyne `.home` sites | Proxied to Mnemosyne Caddy with the same hostname |
 
 Details: `zephyros/README.md`.
@@ -180,8 +182,8 @@ Details: `zephyros/README.md`.
 | Tado token | `/mnt/codex/tado-exporter/` | Mnemosyne |
 | Midea device credentials | `/mnt/codex/midea-exporter/` | Mnemosyne |
 | Carousel job output | `/mnt/codex/carousel/jobs/` (last 30 renders, older pruned automatically) | Mnemosyne |
-| Docker data root | `/mnt/codex/docker/` | Mnemosyne |
-| containerd root | `/mnt/codex/containerd/` | Mnemosyne |
+| Docker data root | `/var/lib/docker/` (NVMe boot SSD) | Mnemosyne |
+| containerd root | `/var/lib/containerd/` (NVMe boot SSD) | Mnemosyne |
 | Backup target (local) | `/mnt/backup/` | Mnemosyne (UUID `XXXX-XXXX`) |
 | Backup target (offsite) | Hetzner Storage Box, restic repository over SFTP (client-side encryption) | External — Germany/Finland |
 | restic config | `/etc/restic/restic-offsite.env` (template: `mnemosyne/scripts/restic-offsite.env.example`) | Mnemosyne |
