@@ -12,7 +12,7 @@ All internal `.home` domains require the Caddy root certificate to be imported o
 | Nextcloud | `https://cloud.yourdomain.dedyn.io` | `443` | Let's Encrypt | ✅ public |
 | Gitea (web) | `https://git.home` | `443` | Internal CA | ✅ |
 | Gitea (SSH) | `ssh://git@192.168.1.10` | `2222` | — | ✅ |
-| Immich | `https://immich.home` | `443` | Internal CA | ✅ (`http://100.x.x.x:2283`) |
+| Immich | `https://immich.home` | `443` | Internal CA | ✅ |
 | Grafana | `https://grafana.home` | `443` | Internal CA | ✅ |
 | Prometheus | `https://prometheus.home` | `443` | Internal CA | ✅ |
 | Calibre-Web | `https://calibre.home` | `443` | Internal CA | ✅ |
@@ -30,6 +30,7 @@ All internal `.home` domains require the Caddy root certificate to be imported o
 | FritzBox (remote) | `https://fritz-zephyros.home` | `443` | Internal CA | ✅ |
 | Caddy (HTTP) | — | `80` | — | — |
 | Webhook listener | — | `9000` | — | — |
+| iperf3 server (target of `network-quality.sh`) | — | `5201` | — | — |
 
 > Disabled Caddy sites: `homepage.home` (stack under the `inactive` profile), `blog.yourdomain.dedyn.io`, `ghostwrite.home` and `ghostproxy.home` (Ghost, Ghostwrite and GhostProxy under the `inactive` profile; `ghost-db` keeps running for the nightly backup dump) and `viessmann.home` (see Hephaestus). Their Pi-hole records on Boreas still exist.
 
@@ -53,6 +54,7 @@ All internal `.home` domains require the Caddy root certificate to be imported o
 | Prusa Exporter | `9118` | PrusaLink: temps, state, job progress (Pygmalion MK4S) |
 
 > Prometheus (`9090`) and all exporters are internal only. Never expose these ports externally.
+> Prometheus, Alertmanager and the Node, Blackbox, Fritz and Shelly exporters publish their ports on `127.0.0.1` only (host-side `curl` for debugging); Prometheus scrapes them by container name. The Midea and Meross exporters still publish on all interfaces when their profile is active.
 > `prometheus.home` answers write requests to the lifecycle API (`/-/*`) with `403` for every client.
 
 ---
