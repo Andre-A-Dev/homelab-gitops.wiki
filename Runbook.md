@@ -227,12 +227,13 @@ cd ~/stacks/<affected-stack> && docker compose up -d
 
 ### Pi configs (Boreas, Zephyros)
 
-Not in the restore menu - the target is another host. `pi-configs.tar.gz` holds the newest backup each Pi pushed to `/mnt/codex/backups/<host>/<date>/` (Pi-hole config incl. `gravity.db`, Unbound, msmtp, apticron, pihole6-exporter unit and env; Zephyros also its Caddy CA). Without the query log `pihole-FTL.db`.
+Not in the restore menu - the target is another host. `pi-configs.tar.gz` holds the newest backup each Pi pushed to `/mnt/codex/backups/<host>/<date>/` (Pi-hole config incl. `gravity.db`, Unbound, msmtp, apticron, pihole6-exporter unit, drop-in and env; Zephyros also its Caddy CA). Without the query log `pihole-FTL.db`.
 
 ```bash
 mkdir -p /tmp/pi && tar -xzf /mnt/backup/<YYYY-MM-DD>/pi-configs.tar.gz -C /tmp/pi
 ls /tmp/pi/mnt/codex/backups/          # boreas/<date>/, zephyros/<date>/
 # copy the needed files to the Pi (scp), put them in place with sudo, then:
+#   sudo systemctl daemon-reload    # picks up a restored unit and drop-in
 #   sudo systemctl restart pihole-FTL unbound pihole6-exporter
 ```
 
@@ -331,6 +332,24 @@ docker cp caddy:/data/caddy/pki/authorities/local/root.crt ~/caddy-root.crt
 
 ---
 
+## Set Up or Check a Server (host-setup.sh)
+
+Configured hosts: Hephaestus, Boreas, Zephyros, Daidalos. Other hosts exit with code 2 until they get a host branch in the script.
+
+```bash
+# Empty host: its SSH public key added in Gitea as a deploy key on
+# homelab-infra, write access off (never on the user account), then
+sudo apt install git
+git clone <gitea-url> ~/homelab-infra
+
+~/homelab-infra/shared/scripts/host-setup.sh           # check only, exit 1 on any MISSING/WRONG
+~/homelab-infra/shared/scripts/host-setup.sh --apply   # apt packages + missing links, then check
+```
+
+Everything else (copied configs, units, cron, boot config, host-local secrets) is reported with the command to fix it. Run `sudo -v` first to include the root crontab. Details: [shared/README.md](shared/README.md#host-setupsh).
+
+---
+
 ## Set Up Claude Code Read-Only SSH
 
 Claude Code runs as the workstation user and could use its admin SSH keys. Instead it gets the user `claude-ro` on every host: own key per workstation, accepted only from that workstation's Tailscale IP, journal/log read access, `sudo` only for `docker ps` and `docker logs`. Admin keys get a passphrase and an agent confirm prompt.
@@ -408,7 +427,88 @@ rm ~/.kube/config
 mv $kc ~/.kube/config
 ```
 
+Workstation without a local admin kubeconfig (fresh install): fetch CA and token through the admin SSH path instead. The token sits in a 600 file on Daidalos only until the `rm`.
+
+```fish
+mkdir -p ~/.kube
+set -l kc ~/.kube/claude-ro.yaml
+set -l tmp (mktemp -d)
+ssh -t daidalos 'umask 077; sudo k3s kubectl -n kube-system get secret claude-ro-token -o jsonpath="{.data.ca\.crt} {.data.token}" > ~/claude-ro-token.txt'
+scp daidalos:claude-ro-token.txt $tmp/
+ssh daidalos rm claude-ro-token.txt
+set -l parts (string split ' ' < $tmp/claude-ro-token.txt)
+echo $parts[1] | base64 -d > $tmp/ca.crt
+kubectl --kubeconfig $kc config set-cluster daidalos --server=https://<daidalos-ip>:6443 --certificate-authority=$tmp/ca.crt --embed-certs
+kubectl --kubeconfig $kc config set-credentials claude-ro --token=(echo $parts[2] | base64 -d)
+kubectl --kubeconfig $kc config set-context claude-ro@daidalos --cluster=daidalos --user=claude-ro
+kubectl --kubeconfig $kc config use-context claude-ro@daidalos
+chmod 600 $kc
+rm -r $tmp
+
+kubectl --kubeconfig $kc auth can-i delete pods -A   # must be "no"
+kubectl --kubeconfig $kc get ns                      # must list namespaces
+mv $kc ~/.kube/config
+```
+
+`<daidalos-ip>` is the LAN address: the node IP is in the k3s serving certificate, the Tailscale IP only with a matching `--tls-san`.
+
+Check inside Claude Code: `kubectl get ns` lists namespaces (excluded from the sandbox), while `kubectl auth can-i ...` falls back to `localhost:8080` (sandboxed, `~/.kube` hidden).
+
 Admin work afterwards: `ssh -t daidalos sudo k3s kubectl ...`, Flux via `ssh -t daidalos sudo flux --kubeconfig /etc/rancher/k3s/k3s.yaml ...`. Rotate the token: `ssh -t daidalos sudo k3s kubectl -n kube-system delete secret claude-ro-token`, Flux recreates it with a new token on its next reconcile, then rebuild the kubeconfig on every workstation. Revoke entirely: remove `clusters/daidalos/claude-ro/` and push.
+
+---
+
+## Harden a Workstation for Claude Code
+
+On the workstations Claude Code runs as the login user and has to write the repo, so a second read-only user does not fit. Instead: no passwordless root path for the login user, and Bash inside the Claude Code sandbox (bubblewrap). Prerequisite: the read-only SSH setup above (passphrase plus agent confirm on every admin key).
+
+### No root-equivalent groups
+
+`docker` (any `docker run -v /:/host`) and `disk` (raw block devices) are root without a password. The login user is in neither; Docker on a workstation runs via `sudo docker ...`. The repo checks need no daemon: `docker compose config` is client-only, `promtool`/`amtool` are native (`install.sh` reports them).
+
+```fish
+sudo pacman -S --needed bubblewrap socat prometheus alertmanager   # installs no enabled services
+sudo gpasswd -d (id -un) docker
+sudo gpasswd -d (id -un) disk
+```
+
+Then **reboot**. Logging out is not enough: Plasma starts apps as systemd user units, and a user manager that survives the logout hands the old groups to every new window. Verify:
+
+```fish
+id -nG                                 # neither docker nor disk
+docker ps; and echo "PROBLEM"          # must fail (permission denied or no daemon)
+head -c1 /dev/nvme0n1 >/dev/null; and echo "PROBLEM"   # must fail: Permission denied
+```
+
+### Sandbox
+
+Shared part: `shared/workstations/dotfiles/claude/settings.json`, linked to `~/.claude/settings.json` on every workstation, so an edit is live at once.
+
+- `sandbox.filesystem.denyRead` hides `~` and `/run/user` (session D-Bus, ssh-agent socket). The working directory stays readable and writable; writes elsewhere in `~` go to a throwaway tmpfs. Never add an `allowRead` for a parent of the repo (such as `~/Projects`): bubblewrap then mounts the working directory read-only and every command fails with `Read-only file system`.
+- No network; `allowUnsandboxedCommands: false` removes the unsandboxed retry.
+- `excludedCommands`: `ssh <host>-ro` and the read-only `kubectl`/`flux` verbs, which the hosts and the `claude-ro` RBAC limit. Matching is on the whole line, so a pipe after them runs sandboxed and fails.
+- `permissions.blockReadsOutsideWorkingDirectories`: the sandbox covers Bash only, so Claude's file tools (Read, Grep, Glob) get their own allowlist: the repo and the `additionalDirectories`, plus Claude Code's own files (memory, skills, tool output). Anything else needs `/add-dir` in the session. Removing the key takes a session restart.
+- `permissions.deny`: Edit rules for `~/.config`, `~/.local` and `~/.ssh`, plus Read rules for keys and credentials as a second layer.
+
+Per workstation (not versioned): the vault folder Claude may read goes into the repo's `.claude/settings.local.json` as `additionalDirectories` (file tools) and `sandbox.filesystem.allowRead` (Bash), path in `CLAUDE.local.md`. The file must stay untracked (it is gitignored): a tracked one counts as repository settings, whose `additionalDirectories` the read block ignores.
+
+The sandbox applies to every project. A checkout that reads this repo (the public mirror: `sync_public.py`, `/mirror-review`) needs it in its own gitignored `.claude/settings.local.json`, read-only:
+
+```json
+{
+  "permissions": {
+    "additionalDirectories": ["/home/<user>/Projects/Gitea/homelab-infra"],
+    "deny": ["Edit(//home/<user>/Projects/Gitea/homelab-infra/**)"]
+  },
+  "sandbox": { "filesystem": { "denyWrite": ["~/Projects/Gitea/homelab-infra"] } }
+}
+```
+
+`additionalDirectories` makes it readable for Bash and the file tools, but also writable, so the `Edit` rule blocks the file tools and `denyWrite` blocks every Bash process (`Read-only file system`), including interpreters whose write target the `Edit` rule can't see.
+
+Project and local settings only count in a trusted workspace. After cloning or moving the repo, run `claude` once in it and accept the trust dialog.
+
+Verify in a new session: `/sandbox` shows the sandbox enabled, then let Claude run `test -r ~/.ssh/id_ed25519` (must fail), `curl -sI https://example.com` (must fail), `ssh mnemosyne-ro hostname` and `kubectl get ns` (must work), and a `test -d` on the vault folder (must work).
 
 ---
 

@@ -120,6 +120,10 @@ A separate MariaDB or PostgreSQL instance for Gitea adds another service to main
 
 A Gitea Act Runner handles validation on every push. The runner runs on Mnemosyne in a Docker container with the Caddy root CA mounted so it can clone from `git.home`. Gitea Free does not support repository secrets — the clone token is passed via the runner's `.env` file. The existing webhook handler remains in charge of deployments; Actions is used exclusively for validation (YAML lint, Prometheus rule checks, Grafana JSON, shellcheck, `.env.example` completeness).
 
+**Servers pull with read-only deploy keys**
+
+Every server pulls `homelab-infra` over SSH with a deploy key without write access, never with a key on the user account. An account key can push to every repository of the account, and on the Pis a push is a deploy that no CI gates. A compromised server can read the repo, but cannot change what the other hosts run. Only the workstations, where changes are made, carry account keys.
+
 ---
 
 ## Secrets Management
@@ -129,6 +133,14 @@ Credentials are stored in `.env` files, one per stack. These files are listed in
 For systemd services (Pi-hole exporter on Boreas and Zephyros), the equivalent is an `EnvironmentFile` with `chmod 600`. The service unit itself — which is committed — contains no credentials.
 
 This pattern mirrors the approach used in professional environments: committed code describes structure, runtime secrets are injected from remote version control.
+
+---
+
+## Claude Code Access: Read-Only Users on Hosts, Sandbox on Workstations
+
+Claude Code works on this repo from the workstations. On the servers it only needs to read, so it gets its own user `claude-ro` (SSH) and ServiceAccount (Daidalos) that the host itself limits. Admin keys carry a passphrase and an agent confirm prompt, so pushes (= deploys) and admin SSH need a human click.
+
+On the workstations Claude has to write the repo, and the editor extension starts it as the login user. A second local user would mean shared repo permissions, broken dotfile symlinks and the editor running as another user, for a boundary that the login user's root-equivalent groups (`docker`, `disk`) undid anyway. Instead the login user has no passwordless root path, and Claude's Bash runs in the Claude Code sandbox (bubblewrap): home directory hidden, no network, no session D-Bus. The few commands that must leave it (`ssh <host>-ro`, read-only `kubectl`/`flux`) are exactly the ones the servers limit. Claude's own file tools sit outside the sandbox; they get the same allowlist idea through `blockReadsOutsideWorkingDirectories` (repo and vault subtree only), edits through deny rules. Trade-off: Docker on a workstation needs `sudo`, and reading any other file takes an explicit `/add-dir`. Setup: RUNBOOK "Harden a Workstation for Claude Code".
 
 ---
 

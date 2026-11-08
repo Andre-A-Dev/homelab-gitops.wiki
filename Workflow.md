@@ -69,12 +69,12 @@ journalctl -u webhook --since today | grep result=
 
 ## Boreas, Hephaestus, Zephyros
 
-A Gitea repo webhook calls the listener on each Pi, which runs `shared/scripts/gitea-webhook-handler.sh`. A cron job (`gitea-pull.sh`, every 15 minutes) pulls as a fallback. These hosts are not gated by CI.
+A Gitea repo webhook calls the listener on each Pi, which runs `shared/scripts/gitea-webhook-handler.sh`. A cron job (`gitea-pull.sh`, every 15 minutes) is the fallback: when upstream has commits the webhook missed, it runs the same handler, so they are applied too. These hosts are not gated by CI.
 
 | Host | After the pull |
 |---|---|
 | Zephyros | `zephyros/caddy/`: validates the Caddyfile in a one-off container, then `--force-recreate`. `zephyros/monitoring/`: `docker compose up -d`. |
-| Boreas | Restarts `pihole6-exporter` when its unit changed. Anything else is manual. |
+| Boreas | Pull only. Every change under `boreas/` is manual. |
 | Hephaestus | Restarts `vcontrold` when its unit changed. Anything else is manual. |
 | Daidalos | Pull only: its shared files are symlinks into the checkout. `clusters/daidalos/` is reconciled by Flux, independent of this webhook. |
 
