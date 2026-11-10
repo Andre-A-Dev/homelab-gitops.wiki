@@ -202,6 +202,11 @@ Notable per-service behavior:
   the homelab-infra working tree.
 - **Skipped snapshots** — if a service has no archive on the selected date, the
   script follows the `.SKIPPED` marker to the last real archive automatically.
+- **Pump alert rules** — not in any archive: they live in the `pump_alerts`
+  repo and are deployed to `/mnt/codex/prometheus-rules/`. On a fresh or
+  restored host Prometheus starts without them (no pump alerts, not even
+  `PumpMonitoringDown`). Deploy them once by hand:
+  `sudo install -d -o <user> -g <user> -m 755 /mnt/codex/prometheus-rules && /usr/local/bin/pump-alerts-deploy.sh`
 
 ### Restore a single service
 
@@ -950,11 +955,29 @@ docker compose logs alertmanager --tail 30
 
 ### Silence an alert (via UI)
 
-Open `https://alertmanager.home` → **Silences** → **New Silence**. Set matcher, duration, and comment.
+`https://alertmanager.home` is read-only (writes get `403`): Alertmanager has
+no login, and anyone in the LAN/Tailnet could otherwise silence alerts. For
+the UI with write access, tunnel to the loopback port from a workstation.
+The fish function does it and opens the browser once the tunnel is up:
+
+```fish
+alertmanager-tunnel                # at home
+alertmanager-tunnel mnemosyne-ts   # away, via Tailscale
+# http://localhost:19093 → Silences → New Silence; Ctrl+C closes the tunnel
+```
+
+By hand: `ssh -N -L 19093:127.0.0.1:9093 mnemosyne`, then open
+`http://localhost:19093`.
+
+Never silence `Watchdog`: Healthchecks.io raises the external alarm 5–15 min later.
 
 ### Silence an alert (via CLI)
 
 ```bash
+# Create a silence (on Mnemosyne)
+docker exec alertmanager amtool silence add alertname=<name> \
+  --duration=2h --comment="<why>" --alertmanager.url=http://localhost:9093
+
 # List active silences
 curl -s http://localhost:9093/api/v2/silences | python3 -m json.tool
 
@@ -986,10 +1009,16 @@ docker compose logs -f --tail 30
 ```bash
 cd ~/stacks/gitea-runner
 docker compose down
-# Update GITEA_RUNNER_REGISTRATION_TOKEN in .env
+# Without this the runner keeps its old registration and ignores the token
+sudo rm -f /mnt/codex/gitea/runner/.runner
+# Update GITEA_RUNNER_REGISTRATION_TOKEN in .env with a token from
+# Homelab_Infra → Settings → Actions → Runners, never from Site Administration
+# (repository scope, see wiki/Workflow.md "Re-register the runner")
 docker compose up -d
 docker compose logs -f --tail 20
 # Watch for: "runner registered successfully"
+# Registration writes .runner (the runner's credential) as 644
+sudo chmod 600 /mnt/codex/gitea/runner/.runner
 ```
 
 ### Re-run a failed workflow
