@@ -24,10 +24,12 @@ Both networks use the `192.168.1.0/24` address range — a deliberate non-issue.
 ```mermaid
 graph TD
     subgraph home["Home network — 192.168.1.0/24"]
-        Mnemosyne["Mnemosyne · Pi 5<br/>192.168.1.10<br/>Primary server"]
+        Mnemosyne["Mnemosyne · Pi 5<br/>192.168.1.10<br/>Primary server, Gitea"]
         Boreas["Boreas · Pi 3B<br/>192.168.1.11<br/>DNS"]
         Hephaestus["Hephaestus · Pi 3B<br/>192.168.1.13<br/>Heating integration"]
-        FritzHome["FritzBox 5690 Pro<br/>192.168.1.1"]
+        Daidalos["Daidalos · OptiPlex<br/>k3s learning cluster"]
+        AstraeusNX["AstraeusNX<br/>Primary workstation"]
+        FritzHome["FritzBox<br/>192.168.1.1"]
     end
 
     subgraph remote["Remote network — 192.168.1.0/24"]
@@ -39,16 +41,25 @@ graph TD
         TS["100.x.x.x"]
     end
 
+    Proteus["Proteus<br/>Mobile workstation"]
     Internet["Internet / deSEC DynDNS"]
 
     Mnemosyne -- "subnet router\n.10/32 + .11/32" --> TS
-    Zephyros -- "100.y.y.y" --> TS
-    Hephaestus -. "local only" .- Mnemosyne
+    Zephyros -- "100.y.y.y\ntagged, restricted" --> TS
+    Proteus -- "away from home" --> TS
     FritzHome --> Mnemosyne
     FritzRemote --> Zephyros
     Zephyros -- "reverse proxy\nvia Tailscale" --> Mnemosyne
     Internet -- "cloud.yourdomain.dedyn.io\nblog.yourdomain.dedyn.io" --> Mnemosyne
+    AstraeusNX -- "git push" --> Mnemosyne
+    Proteus -- "git push" --> Mnemosyne
+    Boreas -- "git pull, backup" --> Mnemosyne
+    Zephyros -- "git pull, backup" --> Mnemosyne
+    Hephaestus -- "git pull" --> Mnemosyne
+    Daidalos -- "Flux pulls Git" --> Mnemosyne
 ```
+
+Every host and workstation is a Tailnet member, but only Mnemosyne advertises routes and only Zephyros is restricted by tag ([Tailscale](wiki/Tailscale.md)). Prometheus on Mnemosyne scrapes all of them ([Monitoring](wiki/Monitoring.md)).
 
 ---
 
@@ -62,11 +73,11 @@ Caddy handles TLS automatically — both Let's Encrypt for public domains (`clou
 
 The internal CA means all local services run on HTTPS without self-signed certificate warnings, after a one-time import of the Caddy root certificate on each client.
 
-**Internal names are not access control.** Port 443 is forwarded to Caddy for the two public domains, and one Caddy serves both public and `.home` sites. A site is selected by SNI/Host, so until 2026-10 every `.home` service answered from the internet to anyone who sent its name to the public IP. Every `.home` site now imports the `lan_only` snippet, which aborts connections from outside the private ranges and Tailscale. Separating the public sites into their own Caddy would need a second address or port forward; the snippet is the smaller change.
+**Internal names are not access control.** Port 443 is forwarded to Caddy for the two public domains, and one Caddy serves both public and `.home` sites. A site is selected by SNI/Host, so until 2026-10 every `.home` service answered from the internet to anyone who sent its name to the public IP. Every `.home` site now imports the `lan_only` snippet, which aborts connections from outside the private ranges and Tailscale; CI fails on a `.home` site without it. Caddy listens on IPv4 only, because docker-proxy would present IPv6 clients with a private Docker address that passes the snippet. Separating the public sites into their own Caddy would need a second address or port forward; the snippet is the smaller change.
 
 **Caddy on Zephyros**
 
-A second Caddy instance runs on Zephyros as a lightweight reverse proxy. It forwards `.home` requests from the remote network to Mnemosyne via Tailscale. This allows access to Ghostwrite and GhostProxy from an iPhone without Tailscale installed — only the Zephyros CA certificate needs to be imported once. The same pattern is the proof of concept for a planned Boreas Caddy stack that will serve the parents' network after a future move.
+A second Caddy instance runs on Zephyros as a lightweight reverse proxy. It forwards `.home` requests from the remote network to Mnemosyne via Tailscale. This allows access to Ghostwrite and GhostProxy from an iPhone without Tailscale installed — only the Zephyros CA certificate needs to be imported once.
 
 ---
 
@@ -108,7 +119,7 @@ History: while Mnemosyne booted from the SD card, both roots were redirected to 
 
 ## Gitea Over GitHub/GitLab
 
-Infrastructure configs contain internal IP addresses, domain names, and stack layouts that reveal the network topology. Storing these in a public or third-party-hosted repository creates unnecessary exposure, even without credentials.
+Infrastructure configs contain internal IP addresses, domain names, usernames and private files. The private Gitea repository keeps all of them and is the only source of truth and deploy target. The public GitHub repository is a sanitized export: real IPs and domains are replaced with placeholders and private files are left out. The host layout it still shows is published on purpose: it gives an outside attacker no way in, and it keeps the setup reviewable.
 
 Gitea runs on Mnemosyne. It is not port-forwarded. It is not reachable from the internet. Remote access, when needed, goes through Tailscale. GitLab would provide more features but requires significantly more RAM and maintenance. For a solo operator, Gitea with SQLite is the right tool.
 
@@ -290,13 +301,9 @@ acceptable.
 
 The Open-Meteo forecast needs a latitude/longitude, set in `sensors.yaml` under
 `settings.location`. Town-centre coordinates are used deliberately, not the
-exact address, since a forecast is identical across a town. `sensors.yaml`
-should be treated as sensitive by `export_public.py` for this reason — as of
-this writing the export script's replacement rules do not account for it, so
-the real coordinates would currently pass through into the public mirror
-unredacted. This needs a fix in `export_public.py` before the file is safe to
-publish; flagged rather than changed here per this repo's rule that the
-public-mirror tooling is not touched without a heads-up.
+exact address, since a forecast is identical across a town. That precision is
+also why `export_public.py` publishes `sensors.yaml` unredacted: town-centre
+coordinates are accepted in the public mirror, a real address is not.
 
 ---
 

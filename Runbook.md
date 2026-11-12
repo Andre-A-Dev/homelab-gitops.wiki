@@ -546,19 +546,21 @@ The file is copied, not symlinked: a git pull must never change sshd config. Aft
 
 ## Emergency SSH Key
 
-For the case that every client (workstations, phone) is lost at once. Passphrase-protected ed25519 key, private part only on the LUKS-encrypted USB stick `homelab-keys` (off-site; LUKS passphrase and key passphrase on paper, stored separately), public part in `authorized_keys` of `<user>` on every host. Never loaded into an agent, never kept on a workstation or in the password manager (its SSH key item type strips the passphrase on import).
+For the case that every client (workstations, phone) is lost at once. Passphrase-protected ed25519 key, private part only on the LUKS-encrypted USB sticks `homelab-keys-main` and `homelab-keys-backup` (off-site; LUKS passphrase and key passphrase on paper, stored separately), public part in `authorized_keys` of `<user>` on every host. Never loaded into an agent, never kept on a workstation or in the password manager (its SSH key item type strips the passphrase on import).
 
-Open and lock the stick (fish):
+Open and lock the stick (fish, function from the workstation dotfiles; asks for the LUKS passphrase):
 
 ```fish
-sudo cryptsetup open /dev/disk/by-label/homelab-keys homelab-keys; and sudo mount /dev/mapper/homelab-keys /mnt/keys
-sudo umount /mnt/keys; and sudo cryptsetup close homelab-keys
+homelab-keys open       # the stick plugged in; with both: homelab-keys open main|backup
+homelab-keys close
 ```
+
+Each stick has its own LUKS label, `homelab-keys-main` or `homelab-keys-backup`; both open as `homelab-keys` at `/mnt/keys`, so every command below works with either. Without the function: `sudo cryptsetup open /dev/disk/by-label/homelab-keys-main homelab-keys; and sudo mount /dev/mapper/homelab-keys /mnt/keys`, lock with `sudo umount /mnt/keys; and sudo cryptsetup close homelab-keys`.
 
 Use it (from any machine with OpenSSH; no repo config, no agent needed):
 
 ```fish
-ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -i /mnt/keys/homelab/id_ed25519_emergency <user>@<host-ip>
+env SSH_ASKPASS_REQUIRE=never ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -i /mnt/keys/homelab/id_ed25519_emergency <user>@<host-ip>
 ```
 
 Create or rotate, with the stick open. Generate the key directly on the stick: a key kept in tmpfs "until copied" is gone after the next reboot.
@@ -574,13 +576,13 @@ for ip in <host-ips>
 end
 ```
 
-`ssh-keygen -y -f <key>` proves the file and its passphrase (`-lf` does not ask, it only reads the public part). Test once a year: one login per host, then check the fingerprint in `journalctl -t sshd-session | grep "Accepted publickey"`.
+`env SSH_ASKPASS_REQUIRE=never ssh-keygen -y -f <key>` proves the file and its passphrase (`-lf` does not ask, it only reads the public part). On the workstations `SSH_ASKPASS_REQUIRE=prefer` (ksshaskpass) is set session-wide: without `never`, every command here asks through ksshaskpass, which can keep the passphrase in KWallet. Test once a year: one login per host, then check the fingerprint in `journalctl -t sshd-session | grep "Accepted publickey"`.
 
 ---
 
 ## Offline Key Stick
 
-Everything needed when Mnemosyne, the backup HDD and every client are gone, on the stick `homelab-keys` (GPT, LUKS2, ext4 inside). Gitea and this runbook live on Mnemosyne, so `README.txt` on the stick repeats the restore commands. Open and lock it as in [Emergency SSH Key](#emergency-ssh-key).
+Everything needed when Mnemosyne, the backup HDD and every client are gone, on both key sticks (GPT, LUKS2, ext4 inside). Gitea and this runbook live on Mnemosyne, so `README.txt` on the stick repeats the restore commands. Open and lock it as in [Emergency SSH Key](#emergency-ssh-key).
 
 | File in `/mnt/keys/homelab/` | Source |
 |---|---|
@@ -590,7 +592,7 @@ Everything needed when Mnemosyne, the backup HDD and every client are gone, on t
 | `id_ed25519_emergency`, `.pub` | [Emergency SSH Key](#emergency-ssh-key) |
 | `aegis-backup-<date>.json` | Aegis export, encrypted |
 | `recovery-codes.txt` | one-time codes of the external accounts, one value per line |
-| `README.txt` | file list and restore commands, no secrets |
+| `README.txt` | copy of `shared/key-stick/README.txt` (private repo only): file list and the way back to this repo, no secrets |
 
 Before writing anything: `findmnt /mnt/keys` must show `/dev/mapper/homelab-keys`. Without the stick mounted, `/mnt/keys` is a plain directory on the workstation's unencrypted root, and btrfs snapshots keep whatever lands there.
 
@@ -624,21 +626,28 @@ scp "mnemosyne:$f" /mnt/keys/homelab/; and chmod 600 /mnt/keys/homelab/(basename
 grep -q '"slots": *null' /mnt/keys/homelab/(basename $f); and echo UNENCRYPTED; or echo encrypted
 ```
 
-Set up an additional or replacement stick, with the current stick open at `/mnt/keys` (fish). Same LUKS label, so every command above works with either stick. Type `YES` in capitals at the prompt:
+Refresh `README.txt` after changing the template (fish, from the repo root): `cp shared/key-stick/README.txt /mnt/keys/homelab/`
+
+LUKS passphrase: 7 words from `xkcdpass -n 7 -d ' ' -v '[a-x]'` (`extra/xkcdpass`, about 87 bits). Lowercase `a`-`x` and spaces sit on the same keys in the German and US layouts (no `y`/`z`, no hyphen), so the stick opens on any console; words also survive copying from paper. Generate it locally, write it on paper, then `clear` the terminal. Never paste it into a chat or a file.
+
+Set up an additional or replacement stick, with the current stick open at `/mnt/keys` (fish). `L` is the label of the role the new stick takes. Type `YES` in capitals at the prompt, and type the passphrase from the paper at the test right after:
 
 ```fish
 bash -euo pipefail -c '
 D=/dev/sdX    # the NEW stick: lsblk -o NAME,SIZE,MODEL,TRAN
+L=homelab-keys-backup    # or homelab-keys-main
 [ "$(lsblk -dno TRAN $D)" = usb ] || { echo "$D is not a USB device - stop"; exit 1; }
 findmnt -S ${D}1 >/dev/null && udisksctl unmount -b ${D}1
 sudo wipefs -a $D
 sudo parted -s $D mklabel gpt mkpart keys 1MiB 100%
 sudo udevadm settle
-sudo cryptsetup luksFormat --type luks2 --pbkdf argon2id --pbkdf-memory 262144 --label homelab-keys ${D}1
+sudo cryptsetup luksFormat --type luks2 --pbkdf argon2id --pbkdf-memory 262144 --label $L ${D}1
+sudo cryptsetup open --test-passphrase -v ${D}1    # from the paper, not from memory
 sudo cryptsetup open ${D}1 homelab-keys-new
 sudo mkfs.ext4 -q -L keys /dev/mapper/homelab-keys-new
 sudo mkdir -p /mnt/keys-new
 sudo mount /dev/mapper/homelab-keys-new /mnt/keys-new
+sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" /mnt/keys-new/homelab
 rsync -a /mnt/keys/homelab/ /mnt/keys-new/homelab/
 sync
 ls -l /mnt/keys-new/homelab
@@ -647,7 +656,11 @@ ls -l /mnt/keys-new/homelab
 
 `--pbkdf-memory 262144` (256 MiB) keeps the stick unlockable on a Pi 3 or the uConsole; the default is sized for the machine that formats it. Then test the new stick on its own: lock the old one, `sudo umount /mnt/keys-new; and sudo mount /dev/mapper/homelab-keys-new /mnt/keys`, run the snapshot test, lock with `sudo umount /mnt/keys; and sudo cryptsetup close homelab-keys-new`.
 
-Once a year, for every stick: snapshot test, `ssh-keygen -y -f /mnt/keys/homelab/id_ed25519_emergency`, Aegis export not older than the last vault change. Reading the stick also refreshes its flash cells.
+Swap the roles of the sticks (only the LUKS label changes): `sudo cryptsetup config --label homelab-keys-main /dev/sdX1`, then replug the stick so udev renews `/dev/disk/by-label/`.
+
+No readable stick left (passphrase lost, stick dead): run the script without the `rsync` line, mount the new stick at `/mnt/keys` as above and fill it with `shared/key-stick/fill-key-stick.sh --new-key` (private repo only; `--help` lists the steps). Without `--new-key` it refuses a stick without a key: a new key locks out every other stick. It runs the blocks of this section and [Emergency SSH Key](#emergency-ssh-key): restic files, Aegis export, `README.txt`, a new emergency key that replaces the unreachable old key's line on every host, then the snapshot test. Recovery codes without a copy elsewhere have to be regenerated at each account.
+
+Once a year, for every stick: open it with the passphrase read from the paper, snapshot test, `env SSH_ASKPASS_REQUIRE=never ssh-keygen -y -f /mnt/keys/homelab/id_ed25519_emergency`, Aegis export not older than the last vault change, `diff shared/key-stick/README.txt /mnt/keys/homelab/README.txt`. Reading the stick also refreshes its flash cells.
 
 ---
 
