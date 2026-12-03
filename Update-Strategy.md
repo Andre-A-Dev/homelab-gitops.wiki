@@ -1,4 +1,4 @@
-# Update Strategy
+# Update strategy
 
 How system packages and container images are updated. [[Update-Notifications]] covers how updates are *detected*; this page covers what happens next.
 
@@ -27,16 +27,16 @@ Every service carries its class as a label in `docker-compose.yml`:
 
 | Class | Services | Tag rule | Examples | Why |
 |---|---|---|---|---|
-| **A** - stateful, schema migrations | Nextcloud, Immich, Gitea, Ghost, Grafana, Vaultwarden, calibre-web, kosync, Wakapi, Open WebUI, all databases | Major tag; databases and 0.x software on minor | `nextcloud:35-apache`, `immich-server:v3`, `gitea/gitea:28`, `ghost:6`, `n1try/wakapi:2`, `mariadb:12.3`, `mysql:8.4`, `koreader-sync:0.2`, `open-webui:0.12` | Migrations are one-way. Nextcloud cannot skip majors. Floating `latest`/`lts`/`release` tags moved Immich from v2 to v3 and MariaDB to 12.3 without anyone deciding it. |
-| **B** - stateless infra and exporters | Caddy, Prometheus stack, node-exporter, Loki, exporters, caches and queues (Redis, Valkey), act_runner, Diun | Major tag (or minor where no major tag exists) | `caddy:2`, `prom/prometheus:v3`, `prom/node-exporter:v1`, `grafana/loki:3.7` | Patches arrive with every pull; a new major never arrives unannounced. Worst case is minutes of breakage, no data loss. |
-| **C** - local builds | All `build:` services | Base image pinned to minor, rebuilt with `--pull` | `python:3.12-slim`, `node:22-slim` | `docker compose up -d` never re-pulls a base image, and `check-container-updates` cannot see base image updates; it lists the rebuild command per stack instead. Without a rebuild they get no security fixes. |
+| **A** — stateful, schema migrations | Nextcloud, Immich, Gitea, Ghost, Grafana, Vaultwarden, calibre-web, kosync, Wakapi, Open WebUI, all databases | Major tag; databases and 0.x software on minor | `nextcloud:35-apache`, `immich-server:v3`, `gitea/gitea:28`, `ghost:6`, `n1try/wakapi:2`, `mariadb:12.3`, `mysql:8.4`, `koreader-sync:0.2`, `open-webui:0.12` | Migrations are one-way. Nextcloud cannot skip majors. Floating `latest`/`lts`/`release` tags moved Immich from v2 to v3 and MariaDB to 12.3 without anyone deciding it. |
+| **B** — stateless infra and exporters | Caddy, Prometheus stack, Node Exporter, Loki, exporters, caches and queues (Redis, Valkey), act_runner, Diun | Major tag (or minor where no major tag exists) | `caddy:2`, `prom/prometheus:v3`, `prom/node-exporter:v1`, `grafana/loki:3.7` | Patches arrive with every pull; a new major never arrives unannounced. Worst case is minutes of breakage, no data loss. |
+| **C** — local builds | All `build:` services | Base image pinned to minor, rebuilt with `--pull` | `python:3.12-slim`, `node:22-slim` | `docker compose up -d` never re-pulls a base image, and `check-container-updates` cannot see base image updates; it lists the rebuild command per stack instead. Without a rebuild they get no security fixes. |
 
 ### Exceptions
 
 | Image | Tag | Reason |
 |---|---|---|
 | `grafana/alloy` | exact (`v1.21.2`) | Upstream publishes no floating tags. Bump deliberately. |
-| `grafana/grafana` | minor (`13.2`) | No major-only tag exists. Minor bumps are commits. Class A: dashboards live only in Grafana's database. |
+| `grafana/grafana` | minor (`13.3`) | No major-only tag exists. Minor bumps are commits. Class A: dashboards live only in Grafana's database. |
 | `prom/alertmanager`, `prom/blackbox-exporter` | `v0` | No minor tags exist; `v0` floats across all 0.x releases. Accepted for stateless exporters. |
 | `ghcr.io/google/cadvisor` | minor (`0.60`) | 0.x minors may change behaviour. Note: `gcr.io/cadvisor` stopped receiving releases after v0.55. |
 | `vaultwarden/server` | `latest` | `latest` is the newest stable release; fast security fixes matter more than pinning. |
@@ -97,10 +97,11 @@ Keep the old images until verification has passed. They are the only quick way b
 | Order | Host | Why at this position |
 |---|---|---|
 | 1 | Daidalos | Learning cluster, no production impact. Plain Debian 13 (x86_64): a broken Debian package shows up here first. |
-| 2 | Hephaestus | Smallest impact of the Pis (heating telemetry), same OS as the DNS Pis: the Raspbian canary. |
-| 3 | Boreas | Home DNS, but physically reachable if a reboot hangs. Canary for Pi-hole. |
-| 4 | Zephyros | Only after Boreas is clean. Remote: a hung reboot cannot be fixed on site. |
-| 5 | Mnemosyne | Last, directly followed by the container updates. |
+| 2 | Eos | Desk display, no impact beyond the desk. Raspberry Pi OS 64-bit (Debian 13, arm64) like Mnemosyne: its canary. |
+| 3 | Hephaestus | Smallest impact of the 32-bit Pis (heating telemetry), same OS as the DNS Pis: the Raspbian canary. |
+| 4 | Boreas | Home DNS, but physically reachable if a reboot hangs. Canary for Pi-hole. |
+| 5 | Zephyros | Only after Boreas is clean. Remote: a hung reboot cannot be fixed on site. |
+| 6 | Mnemosyne | Last, directly followed by the container updates. |
 
 `scripts/update-hosts.sh` walks this order from a workstation: dry-run, confirm, update, reboot only when required and confirmed, wait for the host to come back. A non-zero exit code, failed units or a failed reboot stop the run unless confirmed. It writes a Markdown report per run (`$UPDATE_REPORT_DIR`, see `scripts/README.md`). The host list in the script follows this table; change both together.
 
@@ -117,7 +118,7 @@ sudo reboot               # only if it reports "Reboot required" - same window, 
 - **Mnemosyne: system packages before containers.** A reboot after the container updates would restart everything a second time.
 - **Security fixes do not wait for the window.** apticron mails each new pending package once (`DIFF_ONLY`). If its changelog shows a `CVE-` for something exposed (OpenSSH, OpenSSL, the kernel on Mnemosyne), apply it on that host right away. Boreas and Hephaestus (Raspbian) have no separate security suite, so the changelog is the only signal there.
 - **No timer exists, on purpose.** `apt-daily.timer` and `apt-daily-upgrade.timer` are active but install nothing: `unattended-upgrades` is not installed and `APT::Periodic::*` is unset.
-- **Daidalos: apt only.** k3s and Flux are installed outside apt (installer script, binary in `/usr/local/bin`) and `system-update` does not touch them. Its node-exporter is the Debian package, which reads `/var/lib/prometheus/node-exporter`: `/etc/system-update.conf` there sets `TEXTFILE_DIR` accordingly.
+- **Daidalos: apt only.** k3s and Flux are installed outside apt (installer script, binary in `/usr/local/bin`) and `system-update` does not touch them. Its Node Exporter is the Debian package, which reads `/var/lib/prometheus/node-exporter`: `/etc/system-update.conf` there sets `TEXTFILE_DIR` accordingly.
 - **Not covered:** AstraeusNX and Proteus (workstations, updated on demand) report no `system_update_*` metrics.
 
 ### Alerts instead of a timer
@@ -177,16 +178,16 @@ Diun alone reports digest changes of the tag **in use**: patches show up, a new 
     labels:
       homelab.update-class: "A"
       # Diun: new tags from the pinned one upward; move the lower bound with the tag.
-      diun.watch_repo: "true"
+      diun.watch_mode: "all"
       diun.include_tags: '^(3[5-9]|[4-9][0-9])-apache$$'
 ```
 
-- **Current tag and newer only.** With `watch_repo`, Diun also reports rebuilds of every matching tag, and Nextcloud, Grafana and others rebuild older versions regularly. The lower bound keeps those out. When you bump the tag, move the lower bound in the same commit.
+- **Current tag and newer only.** With `watch_mode: "all"`, Diun also reports rebuilds of every matching tag, and Nextcloud, Grafana and others rebuild older versions regularly. The lower bound keeps those out. When you bump the tag, move the lower bound in the same commit.
 - **`$$`, not `$`:** Compose interpolates labels; `docker compose config` prints `$$` again, the container label gets a single `$`.
 - **Databases are not watched.** Which MariaDB or MySQL version comes next is decided by what Nextcloud and Ghost support, so the signal is in the application's release notes. Immich's Postgres image follows the upstream compose file.
 - **Not watched either:** Vaultwarden (`latest` already reports every release), notify_push and immich-machine-learning (same version as their main service), Open WebUI (no Diun on AstraeusNX).
 - **Class C** carries `diun.enable: "false"`: a local build is in no registry, and Diun logged a warning for each of them on every run.
-- CI enforces `diun.enable: "false"` on class C, and for `diun.watch_repo` an `include_tags` filter that matches the pinned tag.
+- CI enforces `diun.enable: "false"` on class C, and for `diun.watch_mode: "all"` an `include_tags` filter that matches the pinned tag. The older `diun.watch_repo` fails the check: it is deprecated, and the running Diun 4 logs a warning for it.
 - Diun runs on Mnemosyne only. Containers on Boreas, Zephyros and Hephaestus are not watched.
 
 ---

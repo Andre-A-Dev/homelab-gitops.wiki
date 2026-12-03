@@ -1,8 +1,8 @@
-# Viessmann Heating Integration via Optolink
+# Viessmann heating integration via Optolink
 
-Local integration of a Viessmann oil boiler into a Prometheus/Grafana monitoring stack -- no cloud, no subscription, no Vitoconnect required.
+Local integration of a Viessmann oil boiler into a Prometheus/Grafana monitoring stack — no cloud, no subscription, no Vitoconnect required.
 
-The setup uses a USB Optolink adapter connected to the boiler's infrared interface, `vcontrold` as the protocol daemon, and a shell script exporter that writes Prometheus metrics via the Node Exporter textfile collector. A Flask API enables read/write access to heating parameters directly from Grafana.
+The setup uses a USB Optolink adapter connected to the boiler's infrared interface, `vcontrold` as the protocol daemon, and a shell script exporter that writes Prometheus metrics via the Node Exporter textfile collector. A Flask API offers read/write access to heating parameters from Grafana; it is disabled because writing values to the boiler produced errors (see [Control API](#control-api)).
 
 ## Architecture
 
@@ -40,7 +40,7 @@ Vitotronic KW2
 
 ## Hardware
 
-**Adapter:** Viessmann USB Optolink cable (part number 7438374). The adapter plugs into the infrared port on the boiler's front panel -- no opening the unit, no electrical connection.
+**Adapter:** Viessmann USB Optolink cable (part number 7438374). The adapter plugs into the infrared port on the boiler's front panel — no opening the unit, no electrical connection.
 
 **Alternative:** Community-built optolink adapters (~50 €) work identically for KW protocol devices and are well-tested.
 
@@ -57,16 +57,16 @@ dmesg | grep ch341
 
 The Vitotronic 200 KW2 uses the older KW serial protocol, not the bidirectional P protocol of newer controllers. Key implications:
 
-- Each data point is queried **sequentially** -- a full exporter run takes ~30 seconds
+- Each data point is queried **sequentially** — a full exporter run takes ~30 seconds
 - Prometheus scrape interval is set to 60s accordingly
 - Write commands require a threading lock to avoid conflicts with the exporter cron
-- Timer schedules (`getTimerM1Mo`, etc.) are available but not queried by default -- they would push a single run to several minutes
+- Timer schedules (`getTimerM1Mo`, etc.) are available but not queried by default — they would push a single run to several minutes
 
 ---
 
 ## vcontrold installation
 
-`vcontrold` is not in the Debian repositories -- build from source:
+`vcontrold` is not in the Debian repositories — build from source:
 
 ```bash
 sudo apt install -y build-essential cmake libxml2-dev
@@ -192,7 +192,7 @@ Cronjob (every minute):
 * * * * * /usr/local/bin/viessmann-exporter.sh
 ```
 
-Prometheus scrapes Node Exporter on Hephaestus at 60s intervals -- matching the ~30s exporter runtime with a safety margin.
+Prometheus scrapes Node Exporter on Hephaestus at 60s intervals — matching the ~30s exporter runtime with a safety margin.
 
 The heating circuit pump has no alert rules: `getPumpeStatusM1` is exported as `viessmann_pump_heating_active` and only charted in the heating dashboard. `pump-alerts.yml` belongs to the cellar drainage pump on a Shelly plug, see [[Monitoring]].
 
@@ -202,19 +202,9 @@ The heating circuit pump has no alert rules: `getPumpeStatusM1` is exported as `
 
 `viessmann-api.py` is a Flask application that exposes read/write endpoints for heating parameters. It runs as a systemd service and is proxied through Caddy.
 
-**The API is disabled by default.** Enable it only when needed:
+**The API is disabled.** Writing values to the boiler produced errors; don't enable it again before the cause is understood (RUNBOOK "Enable / disable Viessmann Control API"). The `viessmann.home` Caddy sites on Mnemosyne and Zephyros are commented out as well, so the examples below only work once both are back. Enable and disable commands: Runbook, "Enable / disable Viessmann Control API".
 
-```bash
-# Enable
-sudo systemctl enable viessmann-api
-sudo systemctl start viessmann-api
-
-# Disable (removes write access)
-sudo systemctl stop viessmann-api
-sudo systemctl disable viessmann-api
-```
-
-Monitoring via the textfile collector runs independently -- observability is never tied to write-access infrastructure.
+Monitoring via the textfile collector runs independently — observability is never tied to write-access infrastructure.
 
 ### Endpoints
 
@@ -224,11 +214,13 @@ Monitoring via the textfile collector runs independently -- observability is nev
 | `/status` | GET | All current values in one request |
 | `/log` | GET | Change history, newest first (max 200 entries) |
 | `/set/neigung` | POST | Heating curve slope (0.2–3.5, step 0.1) |
-| `/set/niveau` | POST | Heating curve level (-13–13, step 1) |
+| `/set/niveau` | POST | Heating curve level (-13–13, rounded to one decimal) |
 | `/set/betriebsart` | POST | Operating mode (ww / red / norm / hww / abschalt) |
 | `/set/ww_soll` | POST | Hot water setpoint (40–60°C) |
 | `/set/raum_nor_m1` | POST | Normal room setpoint M1 (15–22°C) |
 | `/set/raum_red_m1` | POST | Reduced room setpoint M1 (10–20°C) |
+
+Every endpoint except `/health` needs `Authorization: Bearer <token>` (Caddy injects it, see [Token authentication](#token-authentication)). Write endpoints take `{"value": <number>}`; `/set/betriebsart` takes `{"mode": "<mode>"}` with one of `ww`, `red`, `norm`, `hww`, `abschalt`.
 
 ```bash
 # Test endpoints
@@ -251,7 +243,7 @@ vcontrold accepts only one connection at a time. The exporter cron holds the con
 
 - Set commands use a `threading.Lock` -- a second parallel request is immediately rejected with `"Another command is already running"`
 - On failure, the API retries up to 3 times with 12s intervals (covers the exporter window)
-- Read requests (`/status`) run without a lock -- they are non-critical
+- Read requests (`/status`) run without a lock — they are non-critical
 
 ### Heating curve adjustment vs. direct mode switching
 
@@ -277,7 +269,8 @@ Caddy injects the API token for all requests to `viessmann.home` -- the token is
 ```caddy
 viessmann.home {
     tls internal
-    reverse_proxy http://<hephaestus-ip>:8081 {
+    import lan_only
+    reverse_proxy http://192.168.1.13:8081 {
         header_up Authorization "Bearer {env.VIESSMANN_API_TOKEN}"
     }
 }
@@ -287,7 +280,7 @@ viessmann.home {
 
 ## Grafana integration
 
-Four HTML panels in the heating dashboard -- type **Text**, mode **HTML**.
+Four HTML panels in the heating dashboard — type **Text**, mode **HTML**. They depend on the API and have no function while it is disabled.
 
 | Panel | Function |
 |---|---|
@@ -304,7 +297,7 @@ GF_PANELS_DISABLE_SANITIZE_HTML=true
 
 All panels call `/status` on load to populate input fields with current values. The set buttons are disabled for the duration of each request to prevent duplicate submissions.
 
-After setting a value, the API reads it back from the controller (`vclient_get`) -- the displayed value is the one actually confirmed by the KW2.
+After setting a value, the API reads it back from the controller (`vclient_get`) — the displayed value is the one actually confirmed by the KW2.
 
 ---
 
@@ -317,7 +310,7 @@ After setting a value, the API reads it back from the controller (`vclient_get`)
 | vcontrold won't start after reboot | USB adapter not detected in time | Add `After=dev-ttyUSB0.device` + `Requires=dev-ttyUSB0.device` to unit file |
 | Metrics empty, `bc: command not found` | bc not installed | `sudo apt install bc` |
 | `Unauthorized` in Grafana panel | Caddy not injecting token | `docker exec caddy env \| grep VIESSMANN` |
-| `Another command is already running` | Two set requests in parallel | Wait -- only one set command at a time |
+| `Another command is already running` | Two set requests in parallel | Wait — only one set command at a time |
 | `vclient error` when setting value | Exporter cron holds the connection | Retry logic handles this automatically (3× with 12s) |
-| `-0.1°C` for flow setpoint | Heating circuit not currently active | Normal behavior during hot water operation |
+| `-0.1°C` for flow setpoint | Heating circuit not currently active | Normal behaviour during hot water operation |
 | HTTP 400 from API | Value out of range | Neigung: 0.2–3.5, Niveau: -13–13, WW: 40–60°C |

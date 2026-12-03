@@ -1,6 +1,6 @@
 # Pi-hole + Unbound
 
-Network-wide DNS filtering and privacy via recursive resolution -- without sending every DNS query to Google or Cloudflare.
+Network-wide DNS filtering and privacy via recursive resolution — without sending every DNS query to Google or Cloudflare.
 
 Pi-hole filters ads and tracking domains for all devices on the network. Unbound resolves DNS queries recursively by querying the authoritative nameservers directly, with no third-party intermediary.
 
@@ -36,7 +36,7 @@ Without Unbound, Pi-hole forwards to an upstream resolver that sees every query.
 curl -sSL https://install.pi-hole.net | bash
 ```
 
-The installer walks through an interactive menu. Set the upstream DNS to Cloudflare (1.1.1.1) for now -- it will be replaced by Unbound in the next step. Enable the web interface and logging.
+The installer walks through an interactive menu. Set the upstream DNS to Cloudflare (1.1.1.1) for now — it will be replaced by Unbound in the next step. Enable the web interface and logging.
 
 ```bash
 # Pi-hole v6 -- set admin password
@@ -78,7 +78,7 @@ server:
 
     # Resolve router hostname locally
     local-zone: "fritz.box." static
-    local-data: "fritz.box. IN A 192.168.1.1"
+    local-data: "fritz.box. IN A 192.168.1.x"
 ```
 
 Download root hints and start Unbound:
@@ -124,7 +124,7 @@ Point the router's DHCP DNS server at the Pi-hole host IP. All devices on the ne
 
 ### IPv6 DNS
 
-Windows and Android prefer IPv6. If the router advertises an IPv6 DNS server via Router Advertisement, it wins over IPv4 -- even if IPv4 is correctly pointing at Pi-hole. Without this step, IPv6 traffic bypasses Pi-hole entirely.
+Windows and Android prefer IPv6. If the router advertises an IPv6 DNS server via Router Advertisement, it wins over IPv4 — even if IPv4 is correctly pointing at Pi-hole. Without this step, IPv6 traffic bypasses Pi-hole entirely.
 
 Assign a static IPv6 address to the Pi-hole host and configure the router to announce it as the IPv6 DNS server.
 
@@ -132,13 +132,13 @@ Assign a static IPv6 address to the Pi-hole host and configure the router to ann
 
 If your router has DNS rebind protection enabled (FritzBox does by default), add an exception for your external domain. Without this, Pi-hole's local DNS override for your domain will be blocked.
 
-Add your domain (e.g. `yourdomain.dedyn.io`) to the DNS rebind exception list in the router settings.
+Add your domain (here `<domain>`) to the DNS rebind exception list in the router settings.
 
 ---
 
 ## Local DNS records
 
-Pi-hole can resolve internal hostnames and override public DNS. Add records under **Local DNS → DNS Records**:
+Pi-hole can resolve internal hostnames and override public DNS. Add records under **Settings → Local DNS Records** (Pi-hole v6; stored as `dns.hosts` in `/etc/pihole/pihole.toml`):
 
 | Domain | IP | Purpose |
 |---|---|---|
@@ -146,9 +146,9 @@ Pi-hole can resolve internal hostnames and override public DNS. Add records unde
 | `vault.home` | `192.168.1.10` | Vaultwarden |
 | `git.home` | `192.168.1.10` | Gitea |
 | `grafana.home` | `192.168.1.10` | Grafana |
-| `cloud.yourdomain.dedyn.io` | `192.168.1.10` | Nextcloud (hairpin NAT workaround) |
+| `cloud.<domain>` | `192.168.1.10` | Nextcloud (hairpin NAT workaround) |
 
-The hairpin NAT override is particularly important: without it, devices on the home network trying to reach `cloud.yourdomain.dedyn.io` would hit the router instead of Mnemosyne, because the public IP resolves back to the same network.
+The hairpin NAT override is particularly important: without it, devices on the home network trying to reach `cloud.<domain>` would hit the router instead of Mnemosyne, because the public IP resolves back to the same network.
 
 ---
 
@@ -179,7 +179,7 @@ journalctl -u unbound -f
 
 # Verify DNS is working from a client
 nslookup google.com                 # should show Pi-hole IP as server
-dig vault.home @192.168.1.11        # should resolve to 192.168.1.10
+dig vault.home @192.168.1.11       # should resolve to 192.168.1.10
 ```
 
 ---
@@ -188,7 +188,7 @@ dig vault.home @192.168.1.11        # should resolve to 192.168.1.10
 
 If the Pi-hole host goes down and the network loses DNS resolution, restore DNS via the router directly.
 
-**The router admin interface is always reachable by IP** (e.g. `192.168.1.1`) -- it does not depend on DNS.
+**The router admin interface is always reachable by IP** (`192.168.1.x` in both networks) — it does not depend on DNS.
 
 ### IPv4
 
@@ -225,4 +225,4 @@ nslookup google.com
 | Router hostname not resolving | Missing local-zone entry | Add `local-zone` and `local-data` to Unbound config |
 | External domain points to router | DNS rebind protection active | Add domain exception in router settings |
 | IPv6 traffic bypasses Pi-hole | IPv6 DNS not configured | Set static IPv6 on Pi-hole host, configure router IPv6 DNS |
-| Local DNS records lost after restore | `custom.list` missing from backup | Re-add records manually in Pi-hole dashboard |
+| Local DNS records lost after restore | `pihole.toml` (`dns.hosts`) not restored | Restore it from the Pi configs backup (RUNBOOK "Pi configs (Boreas, Zephyros)") |

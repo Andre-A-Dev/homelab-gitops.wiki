@@ -9,10 +9,10 @@ Tailscale connects all devices into an encrypted WireGuard mesh network without 
 ```
 Tailnet (100.x.x.x)
 ├── Mnemosyne      ← Subnet Router for 192.168.1.10/32 (itself) and 192.168.1.11/32 (Boreas)
-├── Boreas
+├── Boreas, Hephaestus, Daidalos, Eos
 ├── Zephyros       (tag:remote, restricted, see Security considerations)
-├── Windows PC
-└── Android
+├── AstraeusNX, Proteus (workstations)
+└── Phone, tablet
 
 Reachable via Subnet Router by LAN IP:
 ├── Mnemosyne      (192.168.1.10)  ← .home names resolve here
@@ -25,9 +25,9 @@ Not routed: FritzBox, smart plugs, printer and every other LAN device.
 graph LR
     subgraph tailnet["Tailnet (WireGuard mesh)"]
         Android["Android"]
-        Win["Windows PC"]
+        Win["Workstations"]
     end
-    subgraph home["Home network -- 192.168.1.0/24"]
+    subgraph home["Home network — 192.168.1.0/24"]
         Mnemosyne["Mnemosyne\nSubnet Router"]
         Boreas["Boreas\nPi-hole"]
         Devices["Other LAN devices\n(FritzBox, ...)"]
@@ -40,7 +40,7 @@ graph LR
 
 **Why two `/32` routes instead of the whole `/24`?** Only these two addresses are needed remotely. A `/24` route would expose the FritzBox and every device without a login to the whole Tailnet, and the remote site uses the same `192.168.1.0/24`: a client there that accepts the route would send its local LAN traffic into the tunnel.
 
-**Why not WireGuard directly on the FritzBox?** Tailscale establishes peer-to-peer tunnels -- traffic goes directly between devices without routing through a central hub. For video streaming use cases this matters significantly. The coordination server (Tailscale's infrastructure) only handles key exchange and NAT traversal; it never sees traffic.
+**Why not WireGuard directly on the FritzBox?** Tailscale establishes peer-to-peer tunnels — traffic goes directly between devices without routing through a central hub. For video streaming use cases this matters significantly. The coordination server (Tailscale's infrastructure) only handles key exchange and NAT traversal; it never sees traffic.
 
 ---
 
@@ -52,20 +52,21 @@ graph LR
 | Service | systemd (`tailscaled.service`) |
 | Subnet Router | `192.168.1.10/32`, `192.168.1.11/32` (advertised by Mnemosyne) |
 | Split DNS | `home` → Boreas' LAN IP (`192.168.1.11`), reached via the `/32` route |
-| MagicDNS | Disabled -- Pi-hole handles DNS |
+| Global nameservers | Boreas' Tailscale IP first, then Quad9 as fallback |
+| MagicDNS | Disabled — Pi-hole handles DNS |
 | Free tier | Up to 100 devices, 3 users |
 
 ---
 
 ## Installation
 
-### Linux (Mnemosyne, Boreas, Zephyros)
+### Linux servers
 
 ```bash
 curl -fsSL https://tailscale.com/install.sh | sh
 ```
 
-This sets up an apt repository -- subsequent updates come through `apt upgrade` like any other package.
+This sets up an apt repository — subsequent updates come through `apt upgrade` like any other package.
 
 ```bash
 tailscale version
@@ -92,7 +93,7 @@ sysctl net.ipv4.ip_forward
 # Subnet router (Mnemosyne)
 sudo tailscale up --advertise-routes=192.168.1.10/32,192.168.1.11/32
 
-# Regular node (Boreas, Zephyros)
+# Every other server
 sudo tailscale up
 ```
 
@@ -105,7 +106,7 @@ https://login.tailscale.com/admin/machines
 → Mnemosyne → Edit route settings → Approve both /32 routes
 ```
 
-Without approval in the admin console, `--advertise-routes` is just an announcement -- no packets are forwarded.
+Without approval in the admin console, `--advertise-routes` is just an announcement — no packets are forwarded.
 
 ### Persistence across reboots
 
@@ -117,7 +118,7 @@ Download from [tailscale.com/download/windows](https://tailscale.com/download/wi
 
 ### Android
 
-Install from the Play Store. After connecting, disable battery optimization for the app -- Android aggressively kills background services:
+Install from the Play Store. After connecting, disable battery optimization for the app — Android aggressively kills background services:
 
 ```
 Settings → Apps → Tailscale → Battery → Unrestricted
@@ -138,7 +139,7 @@ Tailscale Admin → DNS → Global nameservers → add Boreas' Tailscale IP
 
 This gives DNS filtering on all devices even when away from home, and `.home` domains resolve correctly everywhere in the Tailnet.
 
-Add a fallback nameserver (`1.1.1.1` or `9.9.9.9`) so DNS still works if Boreas is unreachable.
+The fallback is Quad9 (`9.9.9.9`, `149.112.112.112` and their IPv6 addresses), so DNS still works if Boreas is unreachable — then without filtering and without Unbound. Both settings apply at once: the global nameserver answers everything, split DNS sends `home` to Boreas' LAN IP.
 
 ---
 
@@ -161,7 +162,7 @@ Packet flow from Android to Boreas' LAN IP (`192.168.1.11`, split DNS):
 1. Android's routing table: `192.168.1.11/32` is reachable via Mnemosyne in the Tailnet
 2. Packet is encrypted and sent peer-to-peer to Mnemosyne (WireGuard)
 3. Mnemosyne decrypts and forwards into the LAN (normal IP routing)
-4. LAN device receives the packet -- sees Mnemosyne's LAN IP as source
+4. LAN device receives the packet — sees Mnemosyne's LAN IP as source
 
 ---
 
@@ -198,7 +199,7 @@ The policy lives only in the admin console (Access controls → JSON editor); th
   "tests": [
     {"src": "tag:remote",
      "accept": ["mnemosyne:443", "mnemosyne:22", "mnemosyne:2222", "boreas:53"],
-     "deny":   ["mnemosyne:8384", "mnemosyne:9000", "mnemosyne:3000", "<daidalos-ts-ip>:22"]},
+     "deny":   ["mnemosyne:8384", "mnemosyne:9000", "mnemosyne:3000", "100.x.x.x:22"]},
     // Mnemosyne stands in for all untagged devices (tests reject autogroups as src)
     {"src": "mnemosyne",
      "accept": ["zephyros:9100", "zephyros:9666", "zephyros:9787", "zephyros:9042",
@@ -209,7 +210,7 @@ The policy lives only in the admin console (Access controls → JSON editor); th
 
 - **Zephyros needs a new connection** (new service, new scrape direction): add it to its grant *and* to the `tests` block, so the console rejects a policy that breaks it.
 - **Something on Zephyros broke after a policy change:** remove `tag:remote` from Zephyros (Machines → zephyros → Edit ACL tags). It falls back into `autogroup:member` immediately; the policy can stay.
-- **Verify from Zephyros:** `timeout 5 bash -c 'exec 3<>/dev/tcp/<mnemosyne-ts-ip>/8384' && echo open || echo closed` must print `closed`, the same for `:443` must print `open`.
+- **Verify from Zephyros:** `timeout 5 bash -c 'exec 3<>/dev/tcp/100.x.x.x/8384' && echo open || echo closed` must print `closed`, the same for `:443` must print `open`.
 
 ---
 

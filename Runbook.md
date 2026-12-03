@@ -1,10 +1,10 @@
 # Runbook
 
-Common operational procedures. No explanations — just the commands.
+Common operational procedures: the commands first, with the context needed to run them safely.
 
 ---
 
-## Update Containers
+## Update containers
 
 Monthly window, order, tag classes and verification: [wiki/Update-Strategy.md](wiki/Update-Strategy.md#update-window-monthly-manual).
 
@@ -19,24 +19,25 @@ Nextcloud: update the whole stack at once (`docker compose pull && docker compos
 
 ---
 
-## Reload Caddy Config
+## Reload Caddy config
 
-Use after editing the Caddyfile. Editors, `git` and `sed -i` all replace the file (new file + rename), so the bind mount keeps pointing at the old inode — `caddy reload` and `restart` silently read the stale config. Recreate the container instead (`down` + `up -d`).
+Use after editing the Caddyfile. Editors, `git` and `sed -i` all replace the file (new file + rename), so the running container keeps pointing at the old inode — `caddy reload` silently reads the stale config. A `restart` would see the new file but not `.env` or compose changes. Recreate the container instead (`up -d --force-recreate`), as the deploy handler does. Test: wiki Caddy, "Why a recreate".
 
 ```bash
-cd ~/stacks/caddy && docker compose down && docker compose up -d
+cd ~/stacks/caddy && docker compose up -d --force-recreate caddy
 docker logs caddy --tail 20
 ```
 
 ---
 
-## Add a New Internal Service to Caddy
+## Add a new internal service to Caddy
 
 1. Add a block to `~/stacks/caddy/Caddyfile`:
 
 ```
 service.home {
   tls internal
+  import lan_only
   reverse_proxy <container-name>:<internal-port>
 }
 ```
@@ -49,17 +50,17 @@ networks:
     external: true
 ```
 
-3. Add a DNS record in Pi-hole: **Local DNS → DNS Records** → `service.home` → `192.168.1.10`
+3. Add a DNS record in Pi-hole: **Settings → Local DNS Records** → `service.home` → `192.168.1.10`
 
-4. Restart Caddy:
+4. Recreate Caddy:
 
 ```bash
-cd ~/stacks/caddy && docker compose down && docker compose up -d
+cd ~/stacks/caddy && docker compose up -d --force-recreate caddy
 ```
 
 ---
 
-## Run Backup Manually
+## Run backup manually
 
 ```bash
 sudo /usr/local/bin/backup-services.sh
@@ -86,7 +87,7 @@ sudo /usr/local/bin/backup-services.sh --no-offsite
 
 ---
 
-## Check Offsite Backup (restic, Hetzner Storage Box)
+## Check offsite backup (restic, Hetzner Storage Box)
 
 Last runs and their result (backup trigger around 02:20, fallback timer 06:00):
 
@@ -136,7 +137,7 @@ Repository locked (`repository is already locked by PID …`): the next `restic-
 
 ---
 
-## Verify Backup
+## Verify backup
 
 Full integrity check (opens every archive, runs SQLite and MariaDB checks):
 
@@ -144,7 +145,7 @@ Full integrity check (opens every archive, runs SQLite and MariaDB checks):
 sudo /usr/local/bin/verify-backup.sh
 ```
 
-Quick check — existence and size only, skips `tar -tzf` (faster, used by cron):
+Quick check — existence and size only, skips `tar -tzf` (faster; the nightly `verify-backup.timer` runs the full check):
 
 ```bash
 sudo /usr/local/bin/verify-backup.sh --quick
@@ -165,53 +166,34 @@ cat /var/lib/node_exporter/textfile_collector/backup_verify.prom | grep -v "^#"
 
 ---
 
-## Restore from Backup
+## Restore from backup
 
-> Requires the backup HDD (WD Red 4 TB) to be mounted at `/mnt/backup`. Check with
-> `mountpoint -q /mnt/backup && echo mounted || echo NOT MOUNTED`.
-> Backup HDD lost as well? Pull the data from offsite first: [Restore from Offsite (restic)](#restore-from-offsite-restic).
+> Requires the backup HDD (WD Red 4 TB) to be mounted at `/mnt/backup`. Check with `mountpoint -q /mnt/backup && echo mounted || echo NOT MOUNTED`. Backup HDD lost as well? Pull the data from offsite first: [Restore from offsite (restic)](#restore-from-offsite-restic).
 
-Interactive restore — presents a snapshot selector and per-service toggle menu.
-No data is touched until you type `yes`:
+Interactive restore — presents a snapshot selector and per-service toggle menu. No data is touched until you type `yes`:
 
 ```bash
 sudo /usr/local/bin/restore-services.sh
 ```
 
-Every archive stores the absolute source path without the leading `/`; the
-script extracts with `-C /` straight into the live bind mounts. A different
-source directory (e.g. data restored from restic into a scratch path) works
-via `sudo BACKUP_DIR=/path /usr/local/bin/restore-services.sh` — only the
-default `/mnt/backup` has to be a mountpoint.
+Every archive stores the absolute source path without the leading `/`; the script extracts with `-C /` straight into the live bind mounts. A different source directory (e.g. data restored from restic into a scratch path) works via `sudo BACKUP_DIR=/path /usr/local/bin/restore-services.sh` — only the default `/mnt/backup` has to be a mountpoint.
 
-Notable per-service behavior:
+Notable per-service behaviour:
 
-- **Vaultwarden** — the consistent `sqlite3 .backup` copy replaces the
-  database; live `-wal`/`-shm` files are removed first.
-- **Nextcloud** — DB container stays up for the SQL import; only the app
-  container is stopped. Maintenance mode is toggled around the restore.
+- **Vaultwarden** — the consistent `sqlite3 .backup` copy replaces the database; live `-wal`/`-shm` files are removed first.
+- **Nextcloud** — DB container stays up for the SQL import; only the app container is stopped. Maintenance mode is toggled around the restore.
 - **Ghost** — app stopped, `ghost-db.sql` imported into the running `ghost-db`.
 - **Immich** — **uploads only.** The database needs the manual procedure below.
-- **Syncthing** — stops and starts the host service `syncthing@<user>`.
-  Other devices may still hold newer files and sync them back afterwards.
-- **Exporter tokens** — restarts only the exporters that were running
-  (Midea is seasonal).
-- **Calibre** — `calibre-web` is stopped during library restore to avoid
-  read/write conflicts.
-- **Stack configs** — extracted via the `~/stacks/` symlink, which overwrites
-  the homelab-infra working tree.
-- **Skipped snapshots** — if a service has no archive on the selected date, the
-  script follows the `.SKIPPED` marker to the last real archive automatically.
-- **Pump alert rules** — not in any archive: they live in the `pump_alerts`
-  repo and are deployed to `/mnt/codex/prometheus-rules/`. On a fresh or
-  restored host Prometheus starts without them (no pump alerts, not even
-  `PumpMonitoringDown`). Deploy them once by hand:
-  `sudo install -d -o <user> -g <user> -m 755 /mnt/codex/prometheus-rules && /usr/local/bin/pump-alerts-deploy.sh`
+- **Syncthing** — stops and starts the host service `syncthing@<user>`. Other devices may still hold newer files and sync them back afterwards.
+- **Exporter tokens** — restarts only the exporters that were running (Midea is seasonal).
+- **Calibre** — `calibre-web` is stopped during library restore to avoid read/write conflicts.
+- **Stack configs** — extracted via the `~/stacks/` symlink, which overwrites the homelab-infra working tree.
+- **Skipped snapshots** — if a service has no archive on the selected date, the script follows the `.SKIPPED` marker to the last real archive automatically.
+- **Pump alert rules** — not in any archive: they live in the `pump_alerts` repo and are deployed to `/mnt/codex/prometheus-rules/`. On a fresh or restored host Prometheus starts without them (no pump alerts, not even `PumpMonitoringDown`). Deploy them once by hand: `sudo install -d -o <user> -g <user> -m 755 /mnt/codex/prometheus-rules && /usr/local/bin/pump-alerts-deploy.sh`
 
 ### Restore a single service
 
-At the service selection menu, toggle only the service you need — press its
-number, then Enter to confirm.
+At the service selection menu, toggle only the service you need — press its number, then Enter to confirm.
 
 ### After a Nextcloud restore
 
@@ -232,7 +214,7 @@ cd ~/stacks/<affected-stack> && docker compose up -d
 
 ### Pi configs (Boreas, Zephyros)
 
-Not in the restore menu - the target is another host. `pi-configs.tar.gz` holds the newest backup each Pi pushed to `/mnt/codex/backups/<host>/<date>/` (Pi-hole config incl. `gravity.db`, Unbound, msmtp, apticron, pihole6-exporter unit, drop-in and env; Zephyros also its Caddy CA). Without the query log `pihole-FTL.db`.
+Not in the restore menu — the target is another host. `pi-configs.tar.gz` holds the newest backup each Pi pushed to `/mnt/codex/backups/<host>/<date>/` (Pi-hole config incl. `gravity.db`, Unbound, msmtp, apticron, `pihole6-exporter` unit, drop-in and env; Zephyros also its Caddy CA). Without the query log `pihole-FTL.db`.
 
 ```bash
 mkdir -p /tmp/pi && tar -xzf /mnt/backup/<YYYY-MM-DD>/pi-configs.tar.gz -C /tmp/pi
@@ -244,11 +226,7 @@ ls /tmp/pi/mnt/codex/backups/          # boreas/<date>/, zephyros/<date>/
 
 ### Immich database (manual)
 
-`immich-db.sql` comes from `pg_dumpall` without `--clean`: it creates the role
-and the database itself. Imported into the running, populated database every
-statement fails with "already exists" — and `psql` still exits 0. Immich only
-supports restoring into an **empty** database. Untested end to end; adapted from
-the Immich docs to this dump.
+`immich-db.sql` comes from `pg_dumpall` without `--clean`: it creates the role and the database itself. Imported into the running, populated database every statement fails with "already exists" — and `psql` still exits 0. Immich only supports restoring into an **empty** database. Untested end to end; adapted from the Immich docs to this dump.
 
 ```bash
 cd ~/stacks/immich
@@ -279,11 +257,11 @@ If it fails: `docker compose down`, put `db.before-restore` back, `docker compos
 
 ---
 
-## Restore from Offsite (restic)
+## Restore from offsite (restic)
 
 For the case where the Pi and/or the backup HDD are gone. Repository access with the offline key stick alone was tested on 2026-10-30; the restore itself is untested — the steps follow restic's documented behaviour and the scripts.
 
-Needed from outside Mnemosyne: repository address (`RESTIC_REPOSITORY`), the restic password, and an SSH key accepted by the Storage Box. All three are on the [Offline Key Stick](#offline-key-stick).
+Needed from outside Mnemosyne: repository address (`RESTIC_REPOSITORY`), the restic password, and an SSH key accepted by the Storage Box. All three are on the [Offline key stick](#offline-key-stick).
 
 1. Prepare a drive and mount it at `/mnt/backup` (ext4, UUID in `/etc/fstab`, `nofail`).
 2. Install restic, then restore the newest day as root. The snapshot stores absolute paths, so `--target /` writes straight back to `/mnt/backup/<YYYY-MM-DD>/`:
@@ -299,7 +277,7 @@ restic -o "$SFTP" restore latest --target / --include /mnt/backup/<YYYY-MM-DD>
 ```
 
 3. Check for `.SKIPPED` markers in that directory. Each one names the date of the last real archive of that service — restore those dates too (same command, other `--include`).
-4. Continue with [Restore from Backup](#restore-from-backup).
+4. Continue with [Restore from backup](#restore-from-backup).
 
 Single file without a full restore, e.g. a database dump:
 
@@ -309,37 +287,62 @@ restic -o "$SFTP" dump latest /mnt/backup/<YYYY-MM-DD>/vaultwarden-db.sqlite3 > 
 
 ---
 
-## Export Grafana Dashboards
+## Export Grafana dashboards
 
-Run after making changes to dashboards in the Grafana UI:
+Run after making changes to dashboards in the Grafana UI. On Mnemosyne:
 
 ```bash
 ~/homelab-infra/mnemosyne/scripts/export-grafana-dashboards.sh
 ```
 
-Then commit and push the updated JSON files from Windows.
+The script writes the JSON files to `~/grafana-export/` (emptied on every run), not into the checkout: the checkout on Mnemosyne is the deploy checkout. Fetch them on the workstation, from the repo root (fish):
+
+```fish
+scp 'mnemosyne:grafana-export/*.json' mnemosyne/stacks/monitoring/grafana/dashboards/
+git status mnemosyne/stacks/monitoring/grafana/dashboards/
+```
+
+File names come from the dashboard titles. A dashboard whose title differs from its file name in the repo arrives as a new file next to the old one: match them by `uid` before deleting anything.
 
 ---
 
-## Import Caddy Root Certificate on a New Device
+## Import Caddy root certificate on a new device
 
-Extract the certificate from the running container:
+Every client needs the Mnemosyne root. Clients that also connect from the remote network need the Zephyros root as well: there `.home` resolves to Zephyros, whose certificates chain to its own CA. Why one file per root and what reads the system store: [wiki/Caddy.md](wiki/Caddy.md#internal-ca).
+
+Fetch the roots from a workstation:
 
 ```bash
-docker cp caddy:/data/caddy/pki/authorities/local/root.crt ~/caddy-root.crt
+ssh mnemosyne "docker exec caddy cat /data/caddy/pki/authorities/local/root.crt" > ~/caddy-root.crt
+ssh zephyros "docker exec caddy cat /data/caddy/pki/authorities/local/root.crt" > ~/caddy-zephyros.crt
 ```
 
 **Windows:** Double-click `caddy-root.crt` → Install → Local Machine → Trusted Root Certification Authorities.
 
 **Android:** Copy via Syncthing or ADB → Settings → Security → Install certificate → CA certificate. Use Brave or Chrome for `.home` access — Firefox on Android uses its own certificate store and ignores the system CA.
 
-**CachyOS:** `sudo install -m 644 ~/caddy-root.crt /etc/ca-certificates/trust-source/anchors/caddy-mnemosyne.crt && sudo update-ca-trust`. Mobile workstations also need the Zephyros root (`caddy-zephyros.crt`), see [wiki/Caddy.md](wiki/Caddy.md#import-per-platform). Electron apps (VSCodium, Bitwarden desktop) ignore the system CA — add to the NSS database: `certutil -d sql:$HOME/.pki/nssdb -A -t "CT,," -n "Caddy Local CA" -i ~/caddy-root.crt`.
+**CachyOS:**
+
+```bash
+sudo install -m 644 ~/caddy-root.crt /etc/ca-certificates/trust-source/anchors/caddy-mnemosyne.crt
+sudo install -m 644 ~/caddy-zephyros.crt /etc/ca-certificates/trust-source/anchors/caddy-zephyros.crt   # mobile workstations
+sudo update-ca-trust
+trust list --filter=ca-anchors | grep -A2 Caddy   # one entry per imported root
+```
+
+**Electron apps** (VSCodium, Bitwarden desktop) ignore the system CA. Add the root to the NSS database, per user profile:
+
+```bash
+certutil -d sql:$HOME/.pki/nssdb -A -t "CT,," -n "Caddy Local CA" -i ~/caddy-root.crt
+```
+
+**Node processes** (VS Code and VSCodium extensions) need `NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt`. `shared/workstations/install.sh` links `environment.d/node-ca.conf`, which sets it for the session; it takes effect after a reboot (a logout keeps the Plasma user manager running).
 
 ---
 
-## Set Up or Check a Server (host-setup.sh)
+## Set up or check a server (host-setup.sh)
 
-Configured hosts: Hephaestus, Boreas, Zephyros, Daidalos. Other hosts exit with code 2 until they get a host branch in the script.
+Configured hosts: Hephaestus, Boreas, Zephyros, Daidalos, Eos. Other hosts exit with code 2 until they get a host branch in the script.
 
 ```bash
 # Empty host: its SSH public key added in Gitea as a deploy key on
@@ -348,14 +351,14 @@ sudo apt install git
 git clone <gitea-url> ~/homelab-infra
 
 ~/homelab-infra/shared/scripts/host-setup.sh           # check only, exit 1 on any MISSING/WRONG
-~/homelab-infra/shared/scripts/host-setup.sh --apply   # apt packages + missing links, then check
+~/homelab-infra/shared/scripts/host-setup.sh --apply   # add missing packages, links, copies, boot lines, then check
 ```
 
 Everything else (copied configs, units, cron, boot config, host-local secrets) is reported with the command to fix it. Run `sudo -v` first to include the root crontab. Details: [shared/README.md](shared/README.md#host-setupsh).
 
 ---
 
-## Set Up Claude Code Read-Only SSH
+## Set up Claude Code read-only SSH
 
 Claude Code runs as the workstation user and could use its admin SSH keys. Instead it gets the user `claude-ro` on every host: own key per workstation, accepted only from that workstation's Tailscale IP, journal/log read access, `sudo` only for `docker ps` and `docker logs`. Admin keys get a passphrase and an agent confirm prompt.
 
@@ -392,7 +395,7 @@ The `-ro` aliases verify host keys against the LAN entry in `known_hosts` (`Host
 
 ### On every host (after each change to `claude-ro.keys`)
 
-Mnemosyne, Boreas, Hephaestus, Zephyros and Daidalos, once the push has been pulled:
+Mnemosyne, Boreas, Hephaestus, Zephyros, Daidalos and Eos, once the push has been pulled:
 
 ```bash
 sudo ~/homelab-infra/shared/scripts/setup-claude-ro.sh --dry-run
@@ -419,7 +422,7 @@ On each workstation, in fish, while the admin kubeconfig is still in `~/.kube/co
 set -l kc ~/.kube/claude-ro.yaml
 set -l ca (mktemp)
 kubectl -n kube-system get secret claude-ro-token -o jsonpath='{.data.ca\.crt}' | base64 -d > $ca
-kubectl --kubeconfig $kc config set-cluster daidalos --server=https://<daidalos-ip>:6443 --certificate-authority=$ca --embed-certs
+kubectl --kubeconfig $kc config set-cluster daidalos --server=https://192.168.1.x:6443 --certificate-authority=$ca --embed-certs
 kubectl --kubeconfig $kc config set-credentials claude-ro --token=(kubectl -n kube-system get secret claude-ro-token -o jsonpath='{.data.token}' | base64 -d)
 kubectl --kubeconfig $kc config set-context claude-ro@daidalos --cluster=daidalos --user=claude-ro
 kubectl --kubeconfig $kc config use-context claude-ro@daidalos
@@ -443,7 +446,7 @@ scp daidalos:claude-ro-token.txt $tmp/
 ssh daidalos rm claude-ro-token.txt
 set -l parts (string split ' ' < $tmp/claude-ro-token.txt)
 echo $parts[1] | base64 -d > $tmp/ca.crt
-kubectl --kubeconfig $kc config set-cluster daidalos --server=https://<daidalos-ip>:6443 --certificate-authority=$tmp/ca.crt --embed-certs
+kubectl --kubeconfig $kc config set-cluster daidalos --server=https://192.168.1.x:6443 --certificate-authority=$tmp/ca.crt --embed-certs
 kubectl --kubeconfig $kc config set-credentials claude-ro --token=(echo $parts[2] | base64 -d)
 kubectl --kubeconfig $kc config set-context claude-ro@daidalos --cluster=daidalos --user=claude-ro
 kubectl --kubeconfig $kc config use-context claude-ro@daidalos
@@ -455,7 +458,7 @@ kubectl --kubeconfig $kc get ns                      # must list namespaces
 mv $kc ~/.kube/config
 ```
 
-`<daidalos-ip>` is the LAN address: the node IP is in the k3s serving certificate, the Tailscale IP only with a matching `--tls-san`.
+`192.168.1.x` is Daidalos' LAN address: the node IP is in the k3s serving certificate, the Tailscale IP only with a matching `--tls-san`.
 
 Check inside Claude Code: `kubectl get ns` lists namespaces (excluded from the sandbox), while `kubectl auth can-i ...` falls back to `localhost:8080` (sandboxed, `~/.kube` hidden).
 
@@ -463,7 +466,7 @@ Admin work afterwards: `ssh -t daidalos sudo k3s kubectl ...`, Flux via `ssh -t 
 
 ---
 
-## Harden a Workstation for Claude Code
+## Harden a workstation for Claude Code
 
 On the workstations Claude Code runs as the login user and has to write the repo, so a second read-only user does not fit. Instead: no passwordless root path for the login user, and Bash inside the Claude Code sandbox (bubblewrap). Prerequisite: the read-only SSH setup above (passphrase plus agent confirm on every admin key).
 
@@ -491,7 +494,7 @@ Shared part: `shared/workstations/dotfiles/claude/settings.json`, linked to `~/.
 
 - `sandbox.filesystem.denyRead` hides `~` and `/run/user` (session D-Bus, ssh-agent socket). The working directory stays readable and writable; writes elsewhere in `~` go to a throwaway tmpfs. Never add an `allowRead` for a parent of the repo (such as `~/Projects`): bubblewrap then mounts the working directory read-only and every command fails with `Read-only file system`.
 - No network; `allowUnsandboxedCommands: false` removes the unsandboxed retry.
-- `excludedCommands`: `ssh <host>-ro` and the read-only `kubectl`/`flux` verbs, which the hosts and the `claude-ro` RBAC limit. Matching is on the whole line, so a pipe after them runs sandboxed and fails.
+- `excludedCommands`: `ssh <host>-ro` and the read-only `kubectl`/`flux` verbs, which the hosts and the `claude-ro` RBAC limit, plus `gt` (see "Gitea CLI for issues" below). Matching is on the whole line, so a pipe after them runs sandboxed and fails.
 - `permissions.blockReadsOutsideWorkingDirectories`: the sandbox covers Bash only, so Claude's file tools (Read, Grep, Glob) get their own allowlist: the repo and the `additionalDirectories`, plus Claude Code's own files (memory, skills, tool output). Anything else needs `/add-dir` in the session. Removing the key takes a session restart.
 - `permissions.deny`: Edit rules for `~/.config`, `~/.local` and `~/.ssh`, plus Read rules for keys and credentials as a second layer.
 
@@ -515,9 +518,61 @@ Project and local settings only count in a trusted workspace. After cloning or m
 
 Verify in a new session: `/sandbox` shows the sandbox enabled, then let Claude run `test -r ~/.ssh/id_ed25519` (must fail), `curl -sI https://example.com` (must fail), `ssh mnemosyne-ro hostname` and `kubectl get ns` (must work), and a `test -d` on the vault folder (must work).
 
+### Gitea CLI for issues
+
+Claude reads and, after asking, writes the issues and the project board of this repo through the Gitea CLI `gt` (Arch package `gitea-cli`). It is in `excludedCommands`, so it runs outside the sandbox and the token scope is the hard limit.
+
+1. In Gitea (`https://git.home` → Settings → Applications) create one token per workstation, named `claude-<host>-issues`: repository access *All*, permissions `issue` Read and Write, `repository` Read, `user` Read (needed for the login), `organization` Read (`--project` also searches the owner's projects), everything else No access. A Gitea token covers every repository of its user; none of these scopes can push.
+2. Store it in the keyring (KWallet via Secret Service) and map the SSH remote to the instance, so `gt` finds the repo from the checkout:
+
+```fish
+gt auth login --host https://git.home --with-token --credential-store keyring
+gt config set ssh_host git.home:2222 --host https://git.home
+gt auth status --verify
+```
+
+Don't make `gt` the git credential helper: git uses SSH.
+
+The permission rules in the shared settings: the read verbs (`list`, `view`, `timeline`, `search issue`) in `allow`; every write verb and `gt api` in `ask`, so Claude asks even in auto mode; `gt auth *` and the delete verbs in `deny`, because `gt auth token` prints the token into the session. The rules match the command line as written (a global flag before the subcommand slips past them), so they are a second layer behind the scope.
+
+Verify in a new session: Claude runs `gt label list` (no prompt), `gt auth status` (denied) and `gt issue create --dry-run ...` (asks, sends nothing).
+
 ---
 
-## Disable SSH Password Login
+## Phone SSH key (Termius)
+
+The phone logs in with a Termius biometric key: ECDSA P-256, generated in the Android Keystore, not exportable, not synced to the Termius cloud, every use confirmed by fingerprint. Termius' `Export to…` appends the public key over an existing SSH login of the phone. With password login off (see [Disable SSH password login](#disable-ssh-password-login)), a host the phone can't reach yet gets the key from a workstation instead.
+
+### Add the key to a new host
+
+The public key is already in `authorized_keys` on every existing host. Copy the line from there, on a workstation with admin access to both hosts (fish):
+
+```fish
+set k (ssh mnemosyne 'grep "ecdsa-sha2-nistp256 " ~/.ssh/authorized_keys')
+count $k                                   # 1; more means a second ECDSA key, pick the line by fingerprint
+echo $k | ssh-keygen -lf -                 # 256 SHA256:<phone fingerprint> ... (ECDSA)
+ssh <new-host> 'grep -c "ecdsa-sha2-nistp256 " ~/.ssh/authorized_keys'   # 0 (exit code 1 is expected)
+echo $k | ssh <new-host> 'cat >> ~/.ssh/authorized_keys'
+```
+
+In Termius, add the host (LAN address, plus a second entry with the Tailscale address if needed), link the biometric key to every entry and store no password. Connect once and confirm with the fingerprint, then check on the host:
+
+```bash
+journalctl --since -1h -t sshd-session | grep "Accepted publickey"   # ECDSA SHA256:<phone fingerprint>
+```
+
+### New phone or new key
+
+1. Termius: `Keychain` → `+` → `New biometric key` → name → `Generate`.
+2. Get its public key to a workstation and append it on every host as above (`echo $k | ssh $h 'cat >> ~/.ssh/authorized_keys'` per host). `Export to…` only works where the phone can already log in.
+3. Link the key in every Termius host entry, then log in once per host.
+4. Remove the old phone's line on every host. Both keys are ECDSA, so match on the old key's base64 part, not on the key type.
+
+Android 17 blocks LAN connections per app: without the permission "Nearby devices", Termius fails with "No address" or a timeout, even by IP, and sshd sees nothing. Settings → Apps → Termius → Permissions → Nearby devices → Allow.
+
+---
+
+## Disable SSH password login
 
 Every client needs a working key first (workstations, phone). Check that no password logins remain:
 
@@ -525,7 +580,7 @@ Every client needs a working key first (workstations, phone). Check that no pass
 journalctl --since -30d -q -t sshd-session | grep "Accepted password"
 ```
 
-Per host (Mnemosyne, Boreas, Hephaestus, Zephyros, Daidalos), with a second SSH session open as fallback:
+Per host (Mnemosyne, Boreas, Hephaestus, Zephyros, Daidalos, Eos), with a second SSH session open as fallback:
 
 ```bash
 sudo install -m 644 -o root -g root ~/homelab-infra/shared/ssh/10-no-password.conf /etc/ssh/sshd_config.d/
@@ -544,7 +599,7 @@ The file is copied, not symlinked: a git pull must never change sshd config. Aft
 
 ---
 
-## Emergency SSH Key
+## Emergency SSH key
 
 For the case that every client (workstations, phone) is lost at once. Passphrase-protected ed25519 key, private part only on the LUKS-encrypted USB sticks `homelab-keys-main` and `homelab-keys-backup` (off-site; LUKS passphrase and key passphrase on paper, stored separately), public part in `authorized_keys` of `<user>` on every host. Never loaded into an agent, never kept on a workstation or in the password manager (its SSH key item type strips the passphrase on import).
 
@@ -568,7 +623,7 @@ Create or rotate, with the stick open. Generate the key directly on the stick: a
 ```fish
 env SSH_ASKPASS_REQUIRE=never ssh-keygen -t ed25519 -a 100 -C emergency@homelab-<yyyy-mm-dd> -f /mnt/keys/homelab/id_ed25519_emergency
 # replace the previous key's line (old comment) and append the new one, on every host
-for h in mnemosyne boreas hephaestus zephyros daidalos
+for h in mnemosyne boreas hephaestus zephyros daidalos eos
     ssh $h 'echo "$(hostname): removing $(grep -c " emergency@homelab-<old-date>$" ~/.ssh/authorized_keys) old line(s)"; sed -i "/ emergency@homelab-<old-date>\$/d" ~/.ssh/authorized_keys && cat >> ~/.ssh/authorized_keys' < /mnt/keys/homelab/id_ed25519_emergency.pub
 end
 for ip in <host-ips>
@@ -580,16 +635,16 @@ end
 
 ---
 
-## Offline Key Stick
+## Offline key stick
 
-Everything needed when Mnemosyne, the backup HDD and every client are gone, on both key sticks (GPT, LUKS2, ext4 inside). Gitea and this runbook live on Mnemosyne, so `README.txt` on the stick repeats the restore commands. Open and lock it as in [Emergency SSH Key](#emergency-ssh-key).
+Everything needed when Mnemosyne, the backup HDD and every client are gone, on both key sticks (GPT, LUKS2, ext4 inside). Gitea and this runbook live on Mnemosyne, so `README.txt` on the stick repeats the restore commands. Open and lock it as in [Emergency SSH key](#emergency-ssh-key).
 
 | File in `/mnt/keys/homelab/` | Source |
 |---|---|
 | `password` | Mnemosyne `/root/.config/restic/password` |
 | `restic-offsite.env` | Mnemosyne `/etc/restic/` — repository address; its paths are Mnemosyne's |
 | `hetzner_storagebox`, `.pub` | Mnemosyne `~/.ssh/` |
-| `id_ed25519_emergency`, `.pub` | [Emergency SSH Key](#emergency-ssh-key) |
+| `id_ed25519_emergency`, `.pub` | [Emergency SSH key](#emergency-ssh-key) |
 | `aegis-backup-<date>.json` | Aegis export, encrypted |
 | `recovery-codes.txt` | one-time codes of the external accounts, one value per line |
 | `README.txt` | copy of `shared/key-stick/README.txt` (private repo only): file list and the way back to this repo, no secrets |
@@ -658,15 +713,15 @@ ls -l /mnt/keys-new/homelab
 
 Swap the roles of the sticks (only the LUKS label changes): `sudo cryptsetup config --label homelab-keys-main /dev/sdX1`, then replug the stick so udev renews `/dev/disk/by-label/`.
 
-No readable stick left (passphrase lost, stick dead): run the script without the `rsync` line, mount the new stick at `/mnt/keys` as above and fill it with `shared/key-stick/fill-key-stick.sh --new-key` (private repo only; `--help` lists the steps). Without `--new-key` it refuses a stick without a key: a new key locks out every other stick. It runs the blocks of this section and [Emergency SSH Key](#emergency-ssh-key): restic files, Aegis export, `README.txt`, a new emergency key that replaces the unreachable old key's line on every host, then the snapshot test. Recovery codes without a copy elsewhere have to be regenerated at each account.
+No readable stick left (passphrase lost, stick dead): run the script without the `rsync` line, mount the new stick at `/mnt/keys` as above and fill it with `shared/key-stick/fill-key-stick.sh --new-key` (private repo only; `--help` lists the steps). Without `--new-key` it refuses a stick without a key: a new key locks out every other stick. It runs the blocks of this section and [Emergency SSH key](#emergency-ssh-key): restic files, Aegis export, `README.txt`, a new emergency key that replaces the unreachable old key's line on every host, then the snapshot test. Recovery codes without a copy elsewhere have to be regenerated at each account.
 
 Once a year, for every stick: open it with the passphrase read from the paper, snapshot test, `env SSH_ASKPASS_REQUIRE=never ssh-keygen -y -f /mnt/keys/homelab/id_ed25519_emergency`, Aegis export not older than the last vault change, `diff shared/key-stick/README.txt /mnt/keys/homelab/README.txt`. Reading the stick also refreshes its flash cells.
 
 ---
 
-## Enable Shelly Authentication
+## Enable Shelly authentication
 
-All Shellys share one password (Gen2+: digest auth, fixed user `admin`). Readers: shelly-exporter (monitoring stack) and Galatea. Both accept the password before the devices require it, so the order below never cuts them off. Order matters: clients first, devices second, the printer plug last and only while the printer is idle.
+All Shellys share one password (Gen2+: digest auth, fixed user `admin`). Readers: `shelly-exporter` (monitoring stack) and Galatea. Both accept the password before the devices require it, so the order below never cuts them off. Order matters: clients first, devices second, the printer plug last and only while the printer is idle.
 
 1. Generate a password without `$` (Compose would interpolate it): `openssl rand -hex 16`. Store it in Vaultwarden.
 2. On Mnemosyne, set `SHELLY_PASSWORD=<value>` in `~/stacks/monitoring/.env` and `~/stacks/galatea/.env`, then apply both (if the change is not part of a deploy that recreates them anyway):
@@ -692,15 +747,15 @@ Roll back a device: Settings → Authentication → disable. Lost password: fact
 
 ---
 
-## Change Pi-hole Password
+## Change Pi-hole password
 
 ```bash
 # On Boreas
-ssh youruser@192.168.1.11
+ssh boreas
 sudo pihole setpassword
 
 # On Zephyros (via Tailscale)
-ssh youruser@100.y.y.y
+ssh zephyros
 sudo pihole setpassword
 ```
 
@@ -714,7 +769,7 @@ sudo systemctl status pihole6-exporter
 
 ---
 
-## Check Webhook Status
+## Check webhook status
 
 ```bash
 # Handler log
@@ -727,7 +782,7 @@ sudo systemctl status webhook
 
 ---
 
-## Restart a Stuck Container
+## Restart a stuck container
 
 ```bash
 docker ps -a                          # find the container
@@ -737,7 +792,7 @@ docker logs <container-name> --tail 50
 
 ---
 
-## Recover from Docker Layer Cache Corruption
+## Recover from Docker layer cache corruption
 
 Symptom: containers exit with code 255, `RWLayer ... is unexpectedly nil` in logs after an unclean reboot.
 
@@ -756,7 +811,7 @@ docker compose up -d
 
 ---
 
-## Check All Prometheus Targets
+## Check all Prometheus targets
 
 ```bash
 curl -s http://localhost:9090/api/v1/targets \
@@ -770,17 +825,19 @@ for t in data['data']['activeTargets']:
 
 ---
 
-## Mnemosyne Full Reboot
+## Mnemosyne full reboot
 
 ```bash
 sudo reboot
 ```
 
+Without SSH (network down, at the rack): the rack panel's `system` page, "Restart or shut down", two steps. Shut down the same way before cutting power at the rack plug; Daidalos and the switch on that plug are not shut down. Setup: `mnemosyne/README.md`, `polkit/`.
+
 Services with `restart: unless-stopped` come back automatically. Check afterwards:
 
 ```bash
 docker ps --format "table {{.Names}}\t{{.Status}}"
-systemctl status syncthing@youruser
+systemctl status syncthing@<user>
 systemctl status tailscaled
 systemctl status webhook
 systemctl status fan-metrics.timer
@@ -812,12 +869,14 @@ Use the Immich web UI: **Administration → Jobs → Smart Search / Face Detecti
 ### Check Immich database
 
 ```bash
-docker exec -it immich-postgres psql -U postgres immich -c "\dt"
+cd ~/stacks/immich
+set -a; . ./.env; set +a                     # DB_USERNAME, DB_DATABASE_NAME
+docker exec -it immich-db psql -U "$DB_USERNAME" -d "$DB_DATABASE_NAME" -c "\dt"
 ```
 
 ---
 
-## Fan Monitoring (Mnemosyne)
+## Fan monitoring (Mnemosyne)
 
 ### Check current fan level
 
@@ -901,8 +960,7 @@ docker compose logs midea-exporter -f --tail 30
 
 ### Reset cached credentials (force re-discovery)
 
-Needed if the device was re-paired in the MSmartHome app or the cache is
-corrupt. Requires the device to have internet access again for this one run.
+Needed if the device was re-paired in the MSmartHome app or the cache is corrupt. Requires the device to have internet access again for this one run.
 
 ```bash
 cd ~/stacks/monitoring
@@ -925,7 +983,7 @@ docker exec prusa-exporter python -c "import urllib.request; print(urllib.reques
 docker logs prusa-exporter --tail 30
 ```
 
-Expect `prusa_up 1` and one `prusa_printer_state{...state="..."} 1`.
+Expect `prusa_up 1` and one `prusa_printer_state{...state="..."} 1`. Scrape status: [Check all Prometheus targets](#check-all-prometheus-targets), job `prusa`.
 
 ### Restart
 
@@ -968,10 +1026,7 @@ docker compose logs alertmanager --tail 30
 
 ### Silence an alert (via UI)
 
-`https://alertmanager.home` is read-only (writes get `403`): Alertmanager has
-no login, and anyone in the LAN/Tailnet could otherwise silence alerts. For
-the UI with write access, tunnel to the loopback port from a workstation.
-The fish function does it and opens the browser once the tunnel is up:
+`https://alertmanager.home` is read-only (writes get `403`): Alertmanager has no login, and anyone in the LAN/Tailnet could otherwise silence alerts. For the UI with write access, tunnel to the loopback port from a workstation. The fish function does it and opens the browser once the tunnel is up:
 
 ```fish
 alertmanager-tunnel                # at home
@@ -979,8 +1034,7 @@ alertmanager-tunnel mnemosyne-ts   # away, via Tailscale
 # http://localhost:19093 → Silences → New Silence; Ctrl+C closes the tunnel
 ```
 
-By hand: `ssh -N -L 19093:127.0.0.1:9093 mnemosyne`, then open
-`http://localhost:19093`.
+By hand: `ssh -N -L 19093:127.0.0.1:9093 mnemosyne`, then open `http://localhost:19093`.
 
 Never silence `Watchdog`: Healthchecks.io raises the external alarm 5–15 min later.
 
@@ -1025,7 +1079,7 @@ docker compose down
 # Without this the runner keeps its old registration and ignores the token
 sudo rm -f /mnt/codex/gitea/runner/.runner
 # Update GITEA_RUNNER_REGISTRATION_TOKEN in .env with a token from
-# Homelab_Infra → Settings → Actions → Runners, never from Site Administration
+# Homelab_Infra → Settings → Actions → Runners → Create Runner, never from Site Administration
 # (repository scope, see wiki/Workflow.md "Re-register the runner")
 docker compose up -d
 docker compose logs -f --tail 20
@@ -1040,12 +1094,12 @@ Gitea web UI → Repository → Actions → select failed run → **Re-run jobs*
 
 ---
 
-## Viessmann Heating
+## Viessmann heating
 
 ### Check vcontrold status
 
 ```bash
-ssh youruser@192.168.1.13
+ssh hephaestus
 sudo systemctl status vcontrold
 sudo tail -30 /var/log/vcontrold.log
 ```
@@ -1109,10 +1163,9 @@ vclient -h 127.0.0.1:3002 -c "setBetriebArtM1 H+WW"
 
 ---
 
-## Cut a Release
+## Cut a release
 
-Milestone releases, `v1.MINOR.0`, same number in Gitea and the GitHub mirror.
-Notes live in `CHANGELOG.md`; the `release` skill drafts the section.
+Milestone releases, `v1.MINOR.0`, same number in Gitea and the GitHub mirror. Notes live in `CHANGELOG.md`; the `release` skill drafts the section.
 
 ```bash
 # Private repo, after "docs(changelog): Add vX.Y.0" is pushed

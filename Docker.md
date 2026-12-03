@@ -2,13 +2,13 @@
 
 ## Why Docker Compose?
 
-Every service runs on the same host. Without containers, they share the same runtime environment - and that causes problems over time.
+Most services run on the same host, Mnemosyne. Without containers, they share the same runtime environment — and that causes problems over time.
 
 **Dependency conflicts.** Nextcloud requires PHP 8.2. Another service requires an older version. Both need to run on the same system.
 
 **Global state.** A broken update to one service can destabilize others. There is no isolation boundary.
 
-**No reproducible recovery.** If the hardware fails, every service has to be reinstalled manually - with no guarantee of the same result.
+**No reproducible recovery.** If the hardware fails, every service has to be reinstalled manually — with no guarantee of the same result.
 
 Docker Compose solves all three. Each service runs in its own container with exactly the dependencies it needs. The entire infrastructure is declared in `docker-compose.yml` files. A new Pi, a backup restore, and `docker compose up -d` - done.
 
@@ -16,7 +16,9 @@ Docker Compose solves all three. Each service runs in its own container with exa
 # Every service is explicitly declared - no hidden system state
 services:
   vaultwarden:
-    image: vaultwarden/server:latest
+    image: vaultwarden/server:latest   # an update-class exception, see Update-Strategy
+    labels:
+      homelab.update-class: "A"
     restart: unless-stopped
     volumes:
       - /mnt/vault/vaultwarden/data:/data
@@ -30,7 +32,7 @@ Not every service belongs in a container. Complexity without benefit is an anti-
 
 | Service | Why not Docker? |
 |---|---|
-| `pihole6-exporter` (Boreas) | Pi-hole itself runs natively - a container adds no benefit here |
+| `pihole6-exporter` (Boreas) | Pi-hole itself runs natively — a container adds no benefit here |
 | Syncthing (Mnemosyne) | Runs as a systemd service; deep filesystem integration is simpler without a container boundary |
 | Node Exporter (Hephaestus) | Technically in Docker, but borderline for a single exporter on a minimal host |
 
@@ -101,12 +103,12 @@ Always specify `--user` when running commands inside service containers. Running
 docker compose exec --user www-data nextcloud php occ <command>
 ```
 
-### Docker Compose - stack operations
+### Docker Compose — stack operations
 
 ```bash
 docker compose up -d            # start stack (detached)
 docker compose down             # stop stack and remove containers
-docker compose down -v          # stop + delete named volumes data loss
+docker compose down -v          # stop + delete named volumes — data loss!
 docker compose restart          # restart all containers in the stack
 docker compose ps               # show containers of the stack
 docker compose logs -f          # follow logs in real time
@@ -134,7 +136,7 @@ docker volume rm <volume>       # delete volume
 docker volume prune             # delete all unused volumes
 ```
 
-Named volumes live under `/var/lib/docker/volumes/<name>/_data/`. To back them up without stopping the service, use an Alpine container workaround - see [Backup Strategy](Backup-Strategy).
+Named volumes live under `/var/lib/docker/volumes/<name>/_data/`. Service data is not kept there but in bind mounts under `/mnt/codex` and `/mnt/vault`, which `backup-services.sh` archives; the two named volumes left (`diun-data`, `immich-model-cache`) hold regenerable data and are not backed up. See [Backup strategy](Backup-Strategy).
 
 ### Networks
 
@@ -152,22 +154,22 @@ docker system prune -a          # remove everything unused (incl. images)
 docker system df                # show Docker disk usage
 ```
 
-`prune -a --volumes` deletes all volumes not actively mounted - including data volumes from stopped containers. Run `docker system df -v` first to review what would be removed.
+`prune -a --volumes` deletes all volumes not actively mounted — including data volumes from stopped containers. Run `docker system df -v` first to review what would be removed.
 
 ---
 
 ## Updates
 
-No auto-updates. Diun sends a notification when a new image is available. Updates are applied manually after reviewing the changelog.
+No auto-updates. Diun sends a notification when a new image is available. Updates are applied manually after reviewing the changelog, in the monthly window described in [[Update-Strategy]].
 
 ```bash
 cd ~/stacks/<stack>
 docker compose pull
 docker compose up -d
-docker image prune -f
+docker image prune   # only after verification: the old image is the quick way back
 ```
 
-Update Caddy last - other stacks depend on the `caddy_proxy` network it creates.
+`caddy_proxy` is an external network that no stack creates or removes: updating or recreating Caddy leaves it in place, and the other stacks stay attached.
 
 ---
 

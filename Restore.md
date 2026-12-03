@@ -27,9 +27,9 @@ sudo mount -a
 
 ---
 
-## Step 1 -- Verify the backup first
+## Step 1 — Verify the backup first
 
-Run `verify-backup.sh` before any restore. It checks archive integrity, database validity, disk space, and last backup timestamps -- without extracting or modifying anything.
+Run `verify-backup.sh` before any restore. It checks archive integrity, database validity, disk space, and last backup timestamps — without extracting or modifying anything.
 
 ```bash
 # Full verification (reads every archive with tar -tzf)
@@ -45,7 +45,7 @@ sudo /usr/local/bin/verify-backup.sh --date=2026-03-15
 sudo /usr/local/bin/verify-backup.sh --only=vaultwarden
 ```
 
-The script exits 0 if all checks pass (warnings are non-fatal). Exit code 1 means at least one check failed -- do not restore from a snapshot that fails verification without understanding why.
+The script exits 0 if all checks pass (warnings are non-fatal). Exit code 1 means at least one check failed — do not restore from a snapshot that fails verification without understanding why.
 
 `verify-backup.sh` also writes `backup_verify.prom` to the Node Exporter textfile collector so the last verify result is visible in Grafana.
 
@@ -56,12 +56,12 @@ The script exits 0 if all checks pass (warnings are non-fatal). Exit code 1 mean
 | Archive integrity | `tar -tzf` reads the full file list without extracting |
 | Vaultwarden SQLite | `PRAGMA integrity_check` on the backup copy |
 | Nextcloud DB dump | Validates MariaDB dump header |
-| Disk space | Warn ≥ 70%, fail ≥ 85% on both SSDs |
+| Disk space | Warn ≥ 70%, fail ≥ 85% on the backup drive and the data SSD (`/mnt/backup`, `/mnt/codex`) |
 | Last backup run | Reads start + finish timestamps from the backup log |
 
 ---
 
-## Step 2 -- Run the restore
+## Step 2 — Run the restore
 
 ```bash
 sudo /usr/local/bin/restore-services.sh
@@ -69,12 +69,12 @@ sudo /usr/local/bin/restore-services.sh
 
 The script is fully interactive:
 
-1. **Snapshot selection** -- lists all available `YYYY-MM-DD` directories, newest first, with sizes. Default is the latest.
-2. **Service toggle menu** -- numbered list of all services. Toggle individual services or press `a` to select/deselect all. Press Enter to confirm.
-3. **File pre-check** -- verifies all required backup files are present (follows `.SKIPPED` markers to older snapshots) before touching any live data.
-4. **Confirmation prompt** -- shows the selected snapshot and services. Type `yes` to proceed.
-5. **Restore execution** -- each service is restored in sequence with a spinner and per-step timing.
-6. **Summary** -- pass/fail count and log path on exit.
+1. **Snapshot selection** — lists all available `YYYY-MM-DD` directories, newest first, with sizes. Default is the latest.
+2. **Service toggle menu** — numbered list of all services. Toggle individual services or press `a` to select/deselect all. Press Enter to confirm.
+3. **File pre-check** — verifies all required backup files are present (follows `.SKIPPED` markers to older snapshots) before touching any live data.
+4. **Confirmation prompt** — shows the selected snapshot and services. Type `yes` to proceed.
+5. **Restore execution** — each service is restored in sequence with a spinner and per-step timing.
+6. **Summary** — pass/fail count and log path on exit.
 
 Logs are written to `/var/log/restore-services.log`.
 
@@ -116,11 +116,11 @@ The data directory (attachments, sends, keys) is extracted first, **without** th
 Most complex restore in the set. The DB container stays up during the entire operation; only the app container stops.
 
 1. Maintenance mode is enabled via `occ` before the app stops
-2. File data is extracted from `nextcloud-data.tar` (uncompressed -- photos and videos are already compressed)
+2. File data is extracted from `nextcloud-data.tar` (uncompressed — photos and videos are already compressed)
 3. MariaDB dump is piped directly into the running database container
 4. App container restarts, maintenance mode is disabled
 
-A `trap` ensures maintenance mode is always lifted even if the restore fails mid-way. If data and DB archives come from different snapshots (possible after a partial backup failure), the script warns but continues -- a version mismatch is better than no restore.
+A `trap` ensures maintenance mode is always lifted even if the restore fails mid-way. If data and DB archives come from different snapshots (possible after a partial backup failure), the script warns but continues — a version mismatch is better than no restore.
 
 ### Ghost
 
@@ -144,7 +144,7 @@ Bind mounts (`/mnt/codex/calibre-web-config`, `/mnt/codex/kosync/data`, `/mnt/co
 
 ### Aegis 2FA backup
 
-No container to stop -- Aegis backups are encrypted JSON files stored in the Syncthing-watched folder. Restoring them places the file back in the watched directory; Syncthing syncs it back to Android on the next connection.
+No container to stop — Aegis backups are encrypted JSON files stored in the Syncthing-watched folder. Restoring them places the file back in the watched directory; Syncthing syncs it back to Android on the next connection.
 
 ### Stack configs
 
@@ -156,7 +156,7 @@ No container to stop -- Aegis backups are encrypted JSON files stored in the Syn
 
 ## Scenario playbooks
 
-### Scenario A -- Single service failure
+### Scenario A — Single service failure
 
 *"Vaultwarden database corrupt, everything else running"*
 
@@ -170,15 +170,15 @@ sudo /usr/local/bin/restore-services.sh
 
 Expected downtime: 5–15 minutes.
 
-### Scenario B -- SSD failure (data loss, hardware intact)
+### Scenario B — Data SSD failure
 
-*"Codex SSD dead. Mnemosyne boots, Docker runs, but all service data is gone."*
+*"Data SSD dead. Mnemosyne boots, Docker runs, but all service data is gone."*
 
-1. Replace SSD, format, mount at `/mnt/codex`
+1. Replace SSD, format, mount at `/mnt/codex` and `/mnt/vault` (one partition, two fstab entries with the same UUID, see `mnemosyne/README.md`). Docker and containerd data live on the NVMe boot SSD and are not affected.
 2. Recreate required directories (Docker will handle the rest on first start):
 
 ```bash
-sudo mkdir -p /mnt/codex/{docker,containerd,nextcloud/{data,db},gitea/data,immich/{upload,db},ghost/content,grafana,prometheus,alertmanager,wakapi,calibre-library,syncthing,netatmo-exporter,tado-exporter}
+sudo mkdir -p /mnt/codex/{nextcloud/{data,db},gitea/data,immich/{upload,db},ghost/content,grafana,prometheus,alertmanager,wakapi,calibre-library,syncthing,netatmo-exporter,tado-exporter}
 ```
 
 3. Restore all services:
@@ -200,15 +200,21 @@ done
 
 Expected downtime: 2–3 hours depending on Nextcloud data volume.
 
-### Scenario C -- Complete hardware failure
+### Scenario C — Pi and local backup lost
+
+*"Fire, theft, water — everything in the room is gone"*
+
+Pull the newest backup day out of the restic repository onto a new drive mounted at `/mnt/backup` first: Runbook, "Restore from offsite (restic)". Then continue with Scenario D on the new hardware.
+
+### Scenario D — Pi hardware failure
 
 *"Pi hardware dead. New Pi ordered and arrived."*
 
-1. Flash SD card, reinstall OS, configure SSD mounts
-2. Clone the repo: `git clone <gitea-url> ~/homelab-infra`
+1. Install the OS on the NVMe boot SSD; mount the data SSD (`/mnt/codex`, `/mnt/vault`) and the backup drive (`/mnt/backup`) by UUID
+2. Copy the repo from a workstation checkout to `~/homelab-infra`: Gitea runs on Mnemosyne and is not up yet
 3. Restore symlinks: `ln -s ~/homelab-infra/mnemosyne/stacks ~/stacks`
-4. Copy `.env` files to each stack directory (from a separate secret store or by recreating them)
-5. Follow Scenario B from step 3
+4. Restore the stack configs (`sudo ~/homelab-infra/mnemosyne/scripts/restore-services.sh`, item 16): `stacks-config.tar.gz` holds every stack's `.env`
+5. Data SSD lost as well: follow Scenario B from step 3. Data SSD intact: start the stacks (Scenario B, step 4)
 
 Expected downtime: ~1 day (delivery) + 2–3 hours rebuild.
 
@@ -242,11 +248,11 @@ tail -50 /var/log/restore-services.log
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `/mnt/backup` not mounted | USB SSD not connected or mount failed | Connect drive; `sudo mount -a` |
+| `/mnt/backup` not mounted | Backup HDD (USB) not connected or mount failed | Connect drive; `sudo mount -a` |
 | `file not found` during restore | Archive missing and no `.SKIPPED` marker | That service was never backed up to that snapshot; try an older date |
 | `.SKIPPED` marker but referenced archive missing | Older snapshot was pruned | Pick an earlier snapshot that still has the archive |
 | Nextcloud restore fails mid-way | DB container not running | `docker start nextcloud-db` then re-run restore |
 | Maintenance mode left on after failed restore | `trap` did not fire | `docker exec -u www-data nextcloud php occ maintenance:mode --off` |
 | Immich photos back, albums/faces missing | DB not restored by the script | Runbook: "Immich database (manual)" |
-| Stack configs restore overwrites repo changes | Expected -- archive is the backup copy | After restore, `git diff` and `git stash` if needed |
+| Stack configs restore overwrites repo changes | Expected — archive is the backup copy | After restore, `git diff` and `git stash` if needed |
 | `sqlite3: command not found` | sqlite3 not installed (verify-backup only) | `sudo apt install sqlite3` |
