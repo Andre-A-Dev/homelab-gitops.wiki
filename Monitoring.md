@@ -34,7 +34,7 @@ Source: `mnemosyne/stacks/monitoring/prometheus/prometheus.yml`. Default interva
 | `tado` | `tado-exporter:9100` | 1 min | |
 | `pihole` | Boreas (LAN), Zephyros (Tailscale), port `9666` | 30 s | Pi-hole Exporter, systemd on both hosts |
 | `blackbox-external` | `https://cloud.<domain>` | 15 s | TLS via Let's Encrypt |
-| `blackbox-internal` | vault, git, grafana, prometheus, calibre, kosync, syncthing, immich `.home` | 15 s | TLS via the Caddy internal CA |
+| `blackbox-internal` | vault, git, grafana, prometheus, calibre, kosync, syncthing, immich, romm, jellyfin `.home` | 15 s | TLS via the Caddy internal CA |
 | `windows` | AstraeusNX (Windows boot), a second Windows PC (`DESKTOP-6T07J1G`), port `9182` | 15 s | Windows Exporter |
 | `fritzbox` | `fritz-exporter:9787` (home), Zephyros `:9787` (remote) | 60 s | TR-064 |
 | `fritzbox-lua` | `fritz-exporter-lua:9042` (home), Zephyros `:9042` (remote) | 60 s | DECT and system metrics via the Lua API |
@@ -64,6 +64,7 @@ All scripts write atomically: output goes to a `.tmp` file first, then `mv` repl
 | `restic_offsite_unit.prom`, `restic_maintenance_unit.prom` | Mnemosyne | `restic-unit-metrics.sh` (`ExecStopPost=`) | After each run |
 | `container_updates.prom` | Mnemosyne | `container-update-metrics.sh` | systemd timer, every 24 h |
 | `deploy.prom` | Mnemosyne | `deploy-handler.sh` | Each deploy (not a noop) |
+| `dyndns.prom` | Mnemosyne | `dyndns-metrics.sh` | `dyndns-metrics.timer`, every 5 min |
 | `fan.prom` | Mnemosyne | `fan-metrics.sh` | systemd timer, every 30 s |
 | `rack_display.prom` | Mnemosyne | Rack display client (`rack-display-client.service`) | While the client runs |
 | `tailscale.prom` | Mnemosyne | `tailscale-metrics.sh` | Root cron, every 30 s |
@@ -139,33 +140,35 @@ for t in data['data']['activeTargets']:
 
 ## Dashboards
 
-Dashboard JSON files are versioned in `mnemosyne/stacks/monitoring/grafana/dashboards/`. The naming convention `NN_NN_Title` groups dashboards by category.
+Dashboard JSON files are versioned in `mnemosyne/stacks/monitoring/grafana/dashboards/`. The file name is the dashboard title, `NN_NN_Title`: the first number is the Grafana folder (01 Homelab, 02 Smart Home, 03 Collectors, 04 Remote), the second the position in it.
 
 | File | Dashboard |
 |---|---|
-| `01_01_Backup_Offsite` | Local backup, verification and restic offsite runs |
 | `01_01_Homelab_Overview` | Overview of all hosts and services |
-| `01_02_Windows_PCs` | Windows system metrics (AstraeusNX, second Windows PC) |
+| `01_02_Backup_Offsite` | Local backup, verification and restic offsite runs |
 | `01_03_Node_Exporter` | Per-host system metrics |
 | `01_04_Pi_hole` | Pi-hole DNS stats (Boreas + Zephyros) |
 | `01_05_Prometheus` | Prometheus self-monitoring |
 | `01_06_Tailscale` | Tailscale connection status |
-| `01_07_FritzExporter` | FritzBox network metrics |
+| `01_07_Prusa_MK4S` | Prusa MK4S: state, temps, job progress |
 | `01_08_Gitea` | Gitea repository metrics |
-| `01_09_Meross` | Meross plugs; the exporter is inactive, so it shows no data |
-| `01_10_Shelly` | Shelly plugs and sensors |
-| `01_11_Midea_Portasplit` | Midea Portasplit air conditioner (seasonal) |
-| `01_12_Prusa_MK4S` | Prusa MK4S: state, temps, job progress |
-| `02_01_KlimaHeizung` | Combined climate + heating overview |
+| `02_01_Heizung` | Combined climate + heating overview |
 | `02_02_Tado` | Tado heating |
 | `02_03_Netatmo` | Netatmo weather station |
-| `02_04_Heizung` | Viessmann boiler; its control panels need the Viessmann API, which is disabled |
+| `02_04_Viessmann` | Viessmann boiler; its control panels need the Viessmann API, which is disabled |
 | `02_05_Pumpe_Keller` | Cellar drainage pump power + alerts |
-| `03_01_Netatmo_Ext` | Netatmo extended view |
+| `03_01_Shelly_Devices` | Shelly plugs and sensors |
+| `03_02_Windows_PCs` | Windows system metrics (AstraeusNX, second Windows PC) |
+| `03_03_FritzExporter_-_Home` | FritzBox network metrics, home network |
+| `03_04_Midea_Portasplit` | Midea Portasplit air conditioner (seasonal) |
+| `03_XX_Meross` | Meross plugs; the exporter is inactive, so it shows no data |
+| `04_01_FritzExporter_-_Remote` | FritzBox network metrics, remote network |
+| `04_02_FritzBox_System__DECT_-_Remote` | FritzBox system, WLAN and DECT devices, remote network |
+| `04_03_Netatmo_Ext` | Netatmo extended view |
 
 ### Exporting dashboards
 
-`export-grafana-dashboards.sh` fetches all dashboards via the Grafana API (reads `GF_SECURITY_ADMIN_PASSWORD` from the monitoring `.env`) and writes them as JSON to `~/grafana-export/` on Mnemosyne, outside the deploy checkout. They reach the repo through a workstation: [RUNBOOK.md](../RUNBOOK.md#export-grafana-dashboards).
+`export-grafana-dashboards.sh` fetches all dashboards in schema v2 via the `/apis/dashboard.grafana.app/` API (reads `GF_SECURITY_ADMIN_PASSWORD` from the monitoring `.env`) and writes them as JSON to `~/grafana-export/` on Mnemosyne, outside the deploy checkout. They reach the repo through a workstation: [RUNBOOK.md](../RUNBOOK.md#export-grafana-dashboards).
 
 > Dashboards are not provisioned: Grafana provisions only the Loki and Alertmanager datasources (`grafana/provisioning/datasources/`). The live Grafana is authoritative; the JSON files are exports.
 
@@ -173,7 +176,7 @@ Dashboard JSON files are versioned in `mnemosyne/stacks/monitoring/grafana/dashb
 
 ## Alert rules
 
-75 rules in 14 groups, all evaluated by Prometheus. The rule names, expressions and thresholds live only in the rule files.
+81 rules in 16 groups, all evaluated by Prometheus. The rule names, expressions and thresholds live only in the rule files.
 
 | File | Group | Covers | Rules |
 |---|---|---|---|
@@ -182,11 +185,13 @@ Dashboard JSON files are versioned in `mnemosyne/stacks/monitoring/grafana/dashb
 | `alerts.yml` | `system-update` | Update overdue or failed, failed units, reboot pending, `UpdateWindowToday` reminder | 5 |
 | `alerts.yml` | `pull-deploy` | Pull-deploy hosts: no successful `git pull` for an hour, checkout with local commits or edits | 2 |
 | `alerts.yml` | `uptime` | Blackbox probes: `ServiceDown`, slow responses | 2 |
+| `alerts.yml` | `dyndns` | Public A record at deSEC differs from the FritzBox WAN IPv4, an AAAA record exists, the check itself fails | 3 |
 | `alerts.yml` | `containers` | Docker healthcheck failing for 15 minutes (`ContainerUnhealthy`) | 1 |
 | `alerts.yml` | `pihole` | Pi-hole Exporter without data, high block rate | 2 |
 | `alerts.yml` | `netatmo` | Netatmo Exporter without data | 1 |
 | `alerts.yml` | `disk-health` | SMART and NVMe health, disk temperatures, smartctl Exporter and coverage | 18 |
 | `alerts.yml` | `rack-display` | Rack display client down or stale | 2 |
+| `alerts.yml` | `network-health` | Every server: ping loss toward the gateway or the internet, failing DNS lookups (Pi-hole, system resolver), `network-health` not running | 3 |
 | `backup-alerts.yml` | `backup` | Local backup, verification, restic offsite and maintenance, their units, backup disk space | 22 |
 | `backup-alerts.yml` | `textfile` | Stale `.prom` files, textfile collector errors | 2 |
 | `appliance-alerts.yml` | `appliance` | Washing machine or dryer finished (household push) | 2 |

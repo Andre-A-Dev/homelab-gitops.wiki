@@ -67,10 +67,10 @@ sudo /usr/local/bin/backup-services.sh
 tail -50 /var/log/backup-services.log
 ```
 
-Back up a single service (e.g. after a config change mid-week):
+Back up a single service (e.g. after a config change mid-week). After 02:00 today's backup directory exists, so the run needs `--overwrite`; with `--only` it replaces only that service's archives. A `--only` run writes no metrics: `backup.prom` keeps describing the last full run. Between 00:00 and 02:00 it is the other way round: a `--only` run creates today's directory, and the nightly run aborts on it (`already exists`, alert `BackupUnitFailed`). Then run the full backup by hand with `--overwrite`. The alert stays until the next nightly run succeeds: only the systemd unit writes `backup_services_unit_success`, a manual run does not.
 
 ```bash
-sudo /usr/local/bin/backup-services.sh --only=vaultwarden
+sudo /usr/local/bin/backup-services.sh --only=vaultwarden --overwrite --no-offsite
 ```
 
 Force all services regardless of change detection:
@@ -295,14 +295,14 @@ Run after making changes to dashboards in the Grafana UI. On Mnemosyne:
 ~/homelab-infra/mnemosyne/scripts/export-grafana-dashboards.sh
 ```
 
-The script writes the JSON files to `~/grafana-export/` (emptied on every run), not into the checkout: the checkout on Mnemosyne is the deploy checkout. Fetch them on the workstation, from the repo root (fish):
+The script writes the JSON files to `~/grafana-export/` (emptied on every run), not into the checkout: the checkout on Mnemosyne is the deploy checkout. Every file is in dashboard schema v2 (`apiVersion: dashboard.grafana.app/v2`, read through the `/apis/dashboard.grafana.app/` API); Grafana converts dashboards it stores as v1 on the way out. A dashboard whose conversion fails is written in its stored version with a `WARN` line, and the script exits 1. Any HTTP error stops the script before it writes the rest. Fetch the files on the workstation, from the repo root (fish):
 
 ```fish
 scp 'mnemosyne:grafana-export/*.json' mnemosyne/stacks/monitoring/grafana/dashboards/
 git status mnemosyne/stacks/monitoring/grafana/dashboards/
 ```
 
-File names come from the dashboard titles. A dashboard whose title differs from its file name in the repo arrives as a new file next to the old one: match them by `uid` before deleting anything.
+File names come from the dashboard titles. A dashboard whose title differs from its file name in the repo arrives as a new file next to the old one: match them by uid (`metadata.name` in v2, `uid` in an older v1 file) before deleting anything.
 
 ---
 
@@ -825,6 +825,33 @@ for t in data['data']['activeTargets']:
 
 ---
 
+## Fix a stale DynDNS record
+
+`DynDnsRecordStale`: the public A record of `<domain>` at deSEC differs from the FritzBox WAN IPv4, so the public sites are unreachable from outside. `DynDnsAaaaRecord`: the name has an AAAA record, which must not exist. The FritzBox updates deSEC itself (Internet → Freigaben → DynDNS) and reports failures only in its event log (System → Ereignisse), e.g. hourly `DynDNS-Fehler: Der DynDNS-Anbieter meldet Fehler 0`.
+
+Compare record and WAN address on Mnemosyne. Ask deSEC directly: Pi-hole answers with the LAN address by design.
+
+```bash
+dig +short A <domain> @ns1.desec.io
+dyndns-metrics.sh --print
+curl -s localhost:9090/api/v1/query --data-urlencode 'query=fritz_wan_connection_info{instance="fritzbox-home",connection_name="internet",stack="ipv4"}' | grep -o '"ip_address":"[^"]*"'
+```
+
+In the deSEC web interface, the token list shows when the FritzBox token was last used. Long ago means the FritzBox's updates do not reach deSEC authenticated. Test the token from a workstation (fish; the token stays out of the history; the request writes the current address and deletes any AAAA, nothing else):
+
+```fish
+read -s -P 'deSEC token: ' tok; curl -sS -u "<domain>:$tok" -w '\nHTTP %{http_code}\n' 'https://update.dedyn.io/?hostname=<domain>&myip=<WAN IPv4>&myipv6='; set -e tok
+```
+
+- `good` and HTTP 200: token and deSEC work, the problem is on the FritzBox side. Enter the token again as the FritzBox DynDNS password.
+- HTTP 401: the token is invalid.
+
+deSEC shows a token's secret only once. If it is not in the password manager, create a new token (advanced settings empty), store it, test it as above, enter it in the FritzBox and delete the old token. Never delete the domain itself: deSEC has suspended new `.dedyn.io` registrations (December 2026), a deleted name cannot be registered again.
+
+The FritzBox update URL must be `https://update.dedyn.io/?hostname=<domain>&myip=<ipaddr>&myipv6=`. The empty `myipv6=` deletes the AAAA; `<ip6addr>` would publish the FritzBox's own IPv6 address, and leaving the parameter out publishes the address of the connection. Caddy listens on IPv4 only (wiki `Caddy.md`).
+
+---
+
 ## Mnemosyne full reboot
 
 ```bash
@@ -842,6 +869,38 @@ systemctl status tailscaled
 systemctl status webhook
 systemctl status fan-metrics.timer
 ```
+
+---
+
+## Check the `/mnt/codex` filesystem
+
+`/mnt/codex` and `/mnt/vault` are the same partition on the Game Drive and carry the live data of most services. The boot-time `fsck` only replays the journal; a full check needs the partition unmounted, so every service on it is down for a few minutes. Not between 02:00 and 04:30 (backup window).
+
+When: after the drive lost power or its USB link while mounted (kernel log `EXT4-fs … Journal has aborted`, `Remounting filesystem read-only`, `DiskUnexpectedPowerCycles`), or after `EXT4-fs error` lines. `dumpe2fs -h` shows the last full check (`Last checked`); periodic checks are off (`Maximum mount count: -1`).
+
+```bash
+dev=$(findmnt -no SOURCE /mnt/codex)
+sudo systemctl stop docker.socket docker.service     # up to 180 s for the database shutdowns
+sudo systemctl stop syncthing@<user>                 # its data is on /mnt/codex
+sudo fuser -vm /mnt/codex                            # only "kernel mount /mnt/vault" may remain
+sudo umount /mnt/vault /mnt/codex
+sudo e2fsck -fn "$dev"                               # read-only pass, changes nothing
+```
+
+No errors in passes 1–5 ("extent tree could be shorter" is an optimization hint, not an error): mount and start again. Errors: keep the partition unmounted, read them, then repair with `sudo e2fsck -fy "$dev"` and run the read-only pass once more.
+
+```bash
+sudo mount /mnt/codex && sudo mount /mnt/vault
+sudo systemctl start docker.service syncthing@<user>
+```
+
+Afterwards: the container count matches the one before, no container stays in `health: starting` (kosync takes up to 11 minutes), and `probe_success == 0` returns nothing.
+
+`debugfs` on the mounted partition can report `Block bitmap checksum does not match bitmap`: the kernel keeps changed bitmaps in memory, the copy on disk lags behind. Not a finding by itself; `debugfs -c` (read-only, skips the bitmaps) still works.
+
+### Before cabling work on the drive
+
+Unplugging the Game Drive while mounted aborts the ext4 journal and loses writes in flight; the databases then run crash recovery at the next start. Stop Docker and Syncthing and unmount both paths first (the first block above, without `e2fsck`), or shut Mnemosyne down. That includes rewiring the hub the drive hangs on.
 
 ---
 

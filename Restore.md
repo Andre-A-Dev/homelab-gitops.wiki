@@ -92,12 +92,14 @@ Logs are written to `/var/log/restore-services.log`.
 | 8 | Gitea | `gitea-data.tar.gz` |
 | 9 | Gitea Act Runner | `gitea-runner.tar.gz` |
 | 10 | Ghost | `ghost-content.tar.gz`, `ghost-db.sql` |
-| 11 | Nextcloud | `nextcloud-data.tar`, `nextcloud-db.sql` |
-| 12 | Immich (uploads only) | `immich-upload.tar` |
-| 13 | JobIris | `jobiris.tar.gz` |
-| 14 | Grafana | `grafana-data.tar.gz` |
-| 15 | Exporter tokens | `exporter-tokens.tar.gz` |
-| 16 | Stack configs | `stacks-config.tar.gz` |
+| 11 | RomM | `romm-data.tar.gz`, `romm-db.sql` |
+| 12 | Jellyfin | `jellyfin-config.tar.gz` |
+| 13 | Nextcloud | `nextcloud-data.tar`, `nextcloud-db.sql` |
+| 14 | Immich (uploads only) | `immich-upload.tar` |
+| 15 | JobIris | `jobiris.tar.gz` |
+| 16 | Grafana | `grafana-data.tar.gz` |
+| 17 | Exporter tokens | `exporter-tokens.tar.gz` |
+| 18 | Stack configs | `stacks-config.tar.gz` |
 
 Prometheus is not in the list: its data is not backed up by design. The Immich database (`immich-db.sql`) needs an empty database and is restored by hand — see the Runbook, section "Immich database (manual)".
 
@@ -178,7 +180,9 @@ Expected downtime: 5–15 minutes.
 2. Recreate required directories (Docker will handle the rest on first start):
 
 ```bash
-sudo mkdir -p /mnt/codex/{nextcloud/{data,db},gitea/data,immich/{upload,db},ghost/content,grafana,prometheus,alertmanager,wakapi,calibre-library,syncthing,netatmo-exporter,tado-exporter}
+sudo mkdir -p /mnt/codex/{nextcloud/{data,db},gitea/data,immich/{upload,db},ghost/content,romm/{data/{library,assets,config},db},jellyfin/{config,cache},grafana,prometheus,alertmanager,wakapi,calibre-library,syncthing,netatmo-exporter,tado-exporter}
+# Jellyfin runs as the login user, not as root
+sudo chown -R 1000:1000 /mnt/codex/jellyfin
 ```
 
 3. Restore all services:
@@ -213,7 +217,7 @@ Pull the newest backup day out of the restic repository onto a new drive mounted
 1. Install the OS on the NVMe boot SSD; mount the data SSD (`/mnt/codex`, `/mnt/vault`) and the backup drive (`/mnt/backup`) by UUID
 2. Copy the repo from a workstation checkout to `~/homelab-infra`: Gitea runs on Mnemosyne and is not up yet
 3. Restore symlinks: `ln -s ~/homelab-infra/mnemosyne/stacks ~/stacks`
-4. Restore the stack configs (`sudo ~/homelab-infra/mnemosyne/scripts/restore-services.sh`, item 16): `stacks-config.tar.gz` holds every stack's `.env`
+4. Restore the stack configs (`sudo ~/homelab-infra/mnemosyne/scripts/restore-services.sh`, item 17): `stacks-config.tar.gz` holds every stack's `.env`
 5. Data SSD lost as well: follow Scenario B from step 3. Data SSD intact: start the stacks (Scenario B, step 4)
 
 Expected downtime: ~1 day (delivery) + 2–3 hours rebuild.
