@@ -330,6 +330,15 @@ sudo update-ca-trust
 trust list --filter=ca-anchors | grep -A2 Caddy   # one entry per imported root
 ```
 
+**Debian (Pandora):** the file needs the `.crt` suffix, `update-ca-certificates` skips anything else. Firefox and Chromium don't read this store here (`libnssckbi.so` is Mozilla's own root list); Pandora's Firefox gets the roots from a policy file, see [pandora/README.md](pandora/README.md#caddy-root-ca).
+
+```bash
+sudo install -m 644 ~/caddy-root.crt /usr/local/share/ca-certificates/caddy-mnemosyne.crt
+sudo install -m 644 ~/caddy-zephyros.crt /usr/local/share/ca-certificates/caddy-zephyros.crt
+sudo update-ca-certificates   # 2 added; the rehash warning about ca-certificates.crt is harmless
+curl -sI https://grafana.home | head -1   # HTTP/2, no certificate error
+```
+
 **Electron apps** (VSCodium, Bitwarden desktop) ignore the system CA. Add the root to the NSS database, per user profile:
 
 ```bash
@@ -342,7 +351,7 @@ certutil -d sql:$HOME/.pki/nssdb -A -t "CT,," -n "Caddy Local CA" -i ~/caddy-roo
 
 ## Set up or check a server (host-setup.sh)
 
-Configured hosts: Hephaestus, Boreas, Zephyros, Daidalos, Eos. Other hosts exit with code 2 until they get a host branch in the script.
+Configured hosts: Hephaestus, Boreas, Zephyros, Daidalos, Eos, and the workstation Pandora (checkout under `~/Projects/Gitea/homelab-infra`, cloned with its own Gitea key, not a deploy key; restore order in [pandora/README.md](pandora/README.md#restore-a-fresh-card)). Other hosts exit with code 2 until they get a host branch in the script.
 
 ```bash
 # Empty host: its SSH public key added in Gitea as a deploy key on
@@ -391,11 +400,11 @@ printf 'from="%s/32" %s\n' (tailscale ip -4) (cut -d' ' -f1-3 ~/.ssh/id_ed25519_
 
 After the next login: `echo $SSH_AUTH_SOCK` shows `/run/user/<uid>/ssh-agent.socket`. Then restart the agent once with `systemctl --user restart ssh-agent.service`: an agent started before step 3 lacks `SSH_ASKPASS` and refuses every confirm, and keys it already holds stay usable without confirm. Afterwards the first `ssh <host>` per key asks for the passphrase, every further one opens a Yes/No confirm dialog. A second passphrase prompt with `agent refused operation` instead means the agent still runs with the old environment.
 
-The `-ro` aliases verify host keys against the LAN entry in `known_hosts` (`HostKeyAlias`), so connect once to every LAN host via its admin alias (`ssh <host> true`) before the first `-ro` login. Zephyros is reached via Tailscale only and needs its admin alias once as well. In VS Code the passphrase prompt appears as an input box at the top of the window, not as a KDE dialog.
+The `-ro` aliases verify host keys against the LAN entry in `known_hosts` (`HostKeyAlias`), so connect once to every LAN host via its admin alias (`ssh <host> true`) before the first `-ro` login. Zephyros and Pandora are reached via Tailscale only and need their admin alias once as well (`zephyros`, `pandora-ts`). In VS Code the passphrase prompt appears as an input box at the top of the window, not as a KDE dialog.
 
 ### On every host (after each change to `claude-ro.keys`)
 
-Mnemosyne, Boreas, Hephaestus, Zephyros, Daidalos and Eos, once the push has been pulled:
+Mnemosyne, Boreas, Hephaestus, Zephyros, Daidalos, Eos, and the workstation Pandora with its checkout under `~/Projects/Gitea/homelab-infra`, once the push has been pulled:
 
 ```bash
 sudo ~/homelab-infra/shared/scripts/setup-claude-ro.sh --dry-run
@@ -522,7 +531,7 @@ Verify in a new session: `/sandbox` shows the sandbox enabled, then let Claude r
 
 Claude reads and, after asking, writes the issues and the project board of this repo through the Gitea CLI `gt` (Arch package `gitea-cli`). It is in `excludedCommands`, so it runs outside the sandbox and the token scope is the hard limit.
 
-1. In Gitea (`https://git.home` → Settings → Applications) create one token per workstation, named `claude-<host>-issues`: repository access *All*, permissions `issue` Read and Write, `repository` Read, `user` Read (needed for the login), `organization` Read (`--project` also searches the owner's projects), everything else No access. A Gitea token covers every repository of its user; none of these scopes can push.
+1. In Gitea (`https://git.home` → Profile and Settings → Settings → Applications) create one token per workstation, named `claude-<host>-issues`: repository access *All*, permissions `issue` Read and Write, `repository` Read, `user` Read (needed for the login), `organization` Read (`--project` also searches the owner's projects), everything else No access. A Gitea token covers every repository of its user; none of these scopes can push.
 2. Store it in the keyring (KWallet via Secret Service) and map the SSH remote to the instance, so `gt` finds the repo from the checkout:
 
 ```fish
@@ -530,6 +539,8 @@ gt auth login --host https://git.home --with-token --credential-store keyring
 gt config set ssh_host git.home:2222 --host https://git.home
 gt auth status --verify
 ```
+
+Pandora uses `--credential-store file` instead: without a KDE login nothing unlocks a wallet, so the first `gt` call of a session, often Claude's, would wait for its password. The token lands in `~/.config/gitea-cli/credentials/` (mode 600, `hosts.yml` holds no secret). The file is shielded from Claude like the keyring (sandbox hides `~`, the file tools stay in the repo, `gt auth *` is denied), but lies unencrypted on the SD card: on losing Pandora, delete the token in Gitea.
 
 Don't make `gt` the git credential helper: git uses SSH.
 
@@ -550,10 +561,12 @@ The public key is already in `authorized_keys` on every existing host. Copy the 
 ```fish
 set k (ssh mnemosyne 'grep "ecdsa-sha2-nistp256 " ~/.ssh/authorized_keys')
 count $k                                   # 1; more means a second ECDSA key, pick the line by fingerprint
-echo $k | ssh-keygen -lf -                 # 256 SHA256:<phone fingerprint> ... (ECDSA)
+printf '%s\n' $k | ssh-keygen -lf -        # one line per key: 256 SHA256:<phone fingerprint> ... (ECDSA)
 ssh <new-host> 'grep -c "ecdsa-sha2-nistp256 " ~/.ssh/authorized_keys'   # 0 (exit code 1 is expected)
-echo $k | ssh <new-host> 'cat >> ~/.ssh/authorized_keys'
+printf '%s\n' $k[1] | ssh <new-host> 'cat >> ~/.ssh/authorized_keys'   # $k[N]: the line with the phone fingerprint
 ```
+
+`printf`, not `echo`: fish's `echo $k` joins a list of two keys into one line, and sshd then reads the second key as the first one's comment.
 
 In Termius, add the host (LAN address, plus a second entry with the Tailscale address if needed), link the biometric key to every entry and store no password. Connect once and confirm with the fingerprint, then check on the host:
 
@@ -564,7 +577,7 @@ journalctl --since -1h -t sshd-session | grep "Accepted publickey"   # ECDSA SHA
 ### New phone or new key
 
 1. Termius: `Keychain` → `+` → `New biometric key` → name → `Generate`.
-2. Get its public key to a workstation and append it on every host as above (`echo $k | ssh $h 'cat >> ~/.ssh/authorized_keys'` per host). `Export to…` only works where the phone can already log in.
+2. Get its public key to a workstation and append it on every host as above (`printf '%s\n' $k | ssh $h 'cat >> ~/.ssh/authorized_keys'` per host). `Export to…` only works where the phone can already log in.
 3. Link the key in every Termius host entry, then log in once per host.
 4. Remove the old phone's line on every host. Both keys are ECDSA, so match on the old key's base64 part, not on the key type.
 
@@ -580,7 +593,7 @@ Every client needs a working key first (workstations, phone). Check that no pass
 journalctl --since -30d -q -t sshd-session | grep "Accepted password"
 ```
 
-Per host (Mnemosyne, Boreas, Hephaestus, Zephyros, Daidalos, Eos), with a second SSH session open as fallback:
+Per host (Mnemosyne, Boreas, Hephaestus, Zephyros, Daidalos, Eos, and the workstation Pandora with its checkout under `~/Projects/Gitea/homelab-infra`), with a second SSH session open as fallback:
 
 ```bash
 sudo install -m 644 -o root -g root ~/homelab-infra/shared/ssh/10-no-password.conf /etc/ssh/sshd_config.d/

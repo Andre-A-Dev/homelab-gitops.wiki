@@ -32,7 +32,7 @@ Copy 2 does not survive fire, theft or a power surge at the Pi. Only copy 3 does
 | Calibre library | `/mnt/codex/calibre-library/` | `calibre-library.tar.gz` | tar |
 | Calibre-Web config | `/mnt/codex/calibre-web-config/` | `calibre-web-config.tar.gz` | tar |
 | KOSync | `/mnt/codex/kosync/data/` | `kosync-data.tar.gz` | tar |
-| Syncthing | `/mnt/codex/syncthing/obsidian/` + config | `syncthing-obsidian.tar.gz`, `syncthing-config.tar.gz` | tar |
+| Syncthing | every folder under `/mnt/codex/syncthing/` except `aegis/` (Obsidian vault, Claude Code auto-memory) + config | `syncthing-folders.tar.gz`, `syncthing-config.tar.gz` | tar; a new Syncthing folder is covered without a script change |
 | Aegis | `/mnt/codex/syncthing/aegis/` | `aegis-backup.tar.gz` | tar |
 | Grafana | `/mnt/codex/grafana/` | `grafana-data.tar.gz` | tar |
 | JobIris | `/mnt/vault/jobiris/` | `jobiris.tar.gz` | tar |
@@ -47,6 +47,8 @@ Copy 2 does not survive fire, theft or a power surge at the Pi. Only copy 3 does
 **Deliberately not backed up** (`DRIFT_IGNORE` in the script): Prometheus TSDB, Loki, Alloy state, Alertmanager state, Carousel job artefacts, the rack panel's alert log for its feed (`/mnt/codex/rack-display`; a lost log only empties the feed for up to 7 days) and the deployed pump rules (`/mnt/codex/prometheus-rules`, rendered from the `pump_alerts` repo) — all regenerable. **Wakapi** (SQLite with coding statistics) is a deliberately accepted loss (decided 2026-08-30).
 
 **Hosts without a backup:** Eos, Hephaestus and Daidalos push nothing, and the script does not know them. Their code and config live in this repo; what stays host-local (Eos: calendar credentials, options-page settings, WLAN profiles; Hephaestus: `msmtprc`, crontabs, the API token in `.env`) is small and recreated by hand. Daidalos holds no data yet; it needs its own backup path before a service with data moves there.
+
+**Workstations without a backup:** AstraeusNX and Proteus run no backup, by design: their CachyOS home directories hold no data that exists only there (the Windows boot of AstraeusNX is out of scope). What fills `~` is caches, toolchains, game launchers and app data that a reinstall recreates. Everything worth keeping lives elsewhere: documents in Nextcloud, the vault and the Calibre library via Syncthing on Mnemosyne, code in Gitea or GitHub, mail on the IMAP server, the Claude Code auto-memory via Syncthing on both workstations and Mnemosyne. The PrusaSlicer print presets are linked into this repo (`shared/workstations/dotfiles/prusaslicer/`), so every workstation slices with the same ones; its physical printers stay local, since they hold the printer's address and its PrusaLink login. The SSH and GnuPG keys are the only files left that get a copy by hand, in Vaultwarden; refresh it after changing a key. Data that matters goes to one of these places, not only into `~`. Pandora (Debian) follows the same rule: a fresh SD card is set up again from this repo, and its saves live in RomM on Mnemosyne.
 
 Database passwords are not stored in the script. It reads them from the stacks' `.env` files at run time.
 

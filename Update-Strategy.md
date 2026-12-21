@@ -27,7 +27,7 @@ Every service carries its class as a label in `docker-compose.yml`:
 
 | Class | Services | Tag rule | Examples | Why |
 |---|---|---|---|---|
-| **A** — stateful, schema migrations | Nextcloud, Immich, Gitea, Ghost, Grafana, Vaultwarden, calibre-web, kosync, Wakapi, RomM, Jellyfin, Open WebUI, all databases | Major tag; databases and 0.x software on minor | `nextcloud:35-apache`, `immich-server:v3`, `gitea/gitea:28`, `ghost:6`, `n1try/wakapi:2`, `mariadb:12.3`, `mysql:8.4`, `koreader-sync:0.2`, `open-webui:0.12` | Migrations are one-way. Nextcloud cannot skip majors. Floating `latest`/`lts`/`release` tags moved Immich from v2 to v3 and MariaDB to 12.3 without anyone deciding it. |
+| **A** — stateful, schema migrations | Nextcloud, Immich, Gitea, Ghost, Grafana, Vaultwarden, calibre-web, kosync, Wakapi, RomM, Jellyfin, Open WebUI, all databases | Major tag; databases and 0.x software on minor | `nextcloud:35-apache`, `immich-server:v3`, `gitea/gitea:28`, `ghost:6`, `n1try/wakapi:2`, `mariadb:12.3`, `mysql:8.4`, `koreader-sync:0.3`, `open-webui:0.12` | Migrations are one-way. Nextcloud cannot skip majors. Floating `latest`/`lts`/`release` tags moved Immich from v2 to v3 and MariaDB to 12.3 without anyone deciding it. |
 | **B** — stateless infra and exporters | Caddy, Prometheus stack, Node Exporter, Loki, exporters, caches and queues (Redis, Valkey), act_runner, Diun | Major tag (or minor where no major tag exists) | `caddy:2`, `prom/prometheus:v3`, `prom/node-exporter:v1`, `grafana/loki:3.7` | Patches arrive with every pull; a new major never arrives unannounced. Worst case is minutes of breakage, no data loss. |
 | **C** — local builds | All `build:` services | Base image pinned to minor, rebuilt with `--pull` | `python:3.12-slim`, `node:22-slim` | `docker compose up -d` never re-pulls a base image, and `check-container-updates` cannot see base image updates; it lists the rebuild command per stack instead. Without a rebuild they get no security fixes. |
 
@@ -36,7 +36,7 @@ Every service carries its class as a label in `docker-compose.yml`:
 | Image | Tag | Reason |
 |---|---|---|
 | `grafana/alloy` | exact (`v1.21.2`) | Upstream publishes no floating tags. Bump deliberately. |
-| `grafana/grafana` | minor (`13.3`) | No major-only tag exists. Minor bumps are commits. Class A: dashboards live only in Grafana's database. |
+| `grafana/grafana` | minor (`13.4`) | No major-only tag exists. Minor bumps are commits. Class A: dashboards live only in Grafana's database. |
 | `prom/alertmanager`, `prom/blackbox-exporter` | `v0` | No minor tags exist; `v0` floats across all 0.x releases. Accepted for stateless exporters. |
 | `ghcr.io/google/cadvisor` | minor (`0.60`) | 0.x minors may change behaviour. Note: `gcr.io/cadvisor` stopped receiving releases after v0.55. |
 | `vaultwarden/server` | `latest` | `latest` is the newest stable release; fast security fixes matter more than pinning. |
@@ -119,7 +119,9 @@ sudo reboot               # only if it reports "Reboot required" - same window, 
 - **Security fixes do not wait for the window.** apticron mails each new pending package once (`DIFF_ONLY`). If its changelog shows a `CVE-` for something exposed (OpenSSH, OpenSSL, the kernel on Mnemosyne), apply it on that host right away. Boreas and Hephaestus (Raspbian) have no separate security suite, so the changelog is the only signal there.
 - **No timer exists, on purpose.** `apt-daily.timer` and `apt-daily-upgrade.timer` are active but install nothing: `unattended-upgrades` is not installed and `APT::Periodic::*` is unset.
 - **Daidalos: apt only.** k3s and Flux are installed outside apt (installer script, binary in `/usr/local/bin`) and `system-update` does not touch them. Its Node Exporter is the Debian package, which reads `/var/lib/prometheus/node-exporter`: `/etc/system-update.conf` there sets `TEXTFILE_DIR` accordingly.
-- **Not covered:** AstraeusNX and Proteus (workstations, updated on demand) report no `system_update_*` metrics.
+- **What is waiting:** every server reports its pending apt packages (`apt_upgrades_pending`, refreshed every 15 min from the apt lists apticron updates daily), shown as "Pending" in the Homelab Overview table "Updates". Setup: `shared/README.md`, "Pending apt updates".
+- **Pandora** (workstation, updated on demand with `system-update`) writes `system_update_*` like a server, but no pending-update metrics; `SystemUpdateOverdue` skips it (`ephemeral="true"`).
+- **Not covered:** AstraeusNX and Proteus (workstations, updated on demand) report no `system_update_*` or pending-update metrics.
 
 ### Alerts instead of a timer
 
@@ -128,7 +130,7 @@ Group `system-update` in `alerts.yml`, routed with a 24 h repeat instead of the 
 | Alert | Fires when | Note |
 |---|---|---|
 | `UpdateWindowToday` | first Sunday of the month, 06:00-06:59 UTC | Reminder. Own route and receiver: one push, no resolved message. PromQL time functions are UTC, so the local time shifts by an hour with DST. |
-| `SystemUpdateOverdue` | last run older than 45 days | First-Sunday window (max. 35 days apart) plus slack. |
+| `SystemUpdateOverdue` | last run older than 45 days | First-Sunday window (max. 35 days apart) plus slack. Servers only (`ephemeral!="true"`). |
 | `SystemUpdateFailed` | `system_update_exit_code != 0` | |
 | `SystemUpdateFailedUnits` | failed units at the end of the last run | Clears only with the next run. |
 | `RebootPending` | reboot required and not done for 3 days | Ignores hosts that booted after the run, because `system_update_reboot_required` stays `1` until the script runs again. |

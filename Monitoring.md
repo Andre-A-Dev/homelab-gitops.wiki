@@ -26,7 +26,7 @@ Source: `mnemosyne/stacks/monitoring/prometheus/prometheus.yml`. Default interva
 |---|---|---|---|
 | `prometheus` | `localhost:9090` | 15 s | Self-scrape |
 | `alertmanager` | `alertmanager:9093` | 15 s | |
-| `node-exporter` | Mnemosyne (container), Boreas, Hephaestus, Daidalos, Eos, AstraeusNX, Proteus (LAN), Zephyros (Tailscale) | 15 s | Node Exporter, plus the textfile metrics below |
+| `node-exporter` | Mnemosyne (container), Boreas, Hephaestus, Daidalos, Eos, AstraeusNX, Proteus (LAN), Zephyros, Pandora (Tailscale) | 15 s | Node Exporter, plus the textfile metrics below |
 | `smartctl` | Mnemosyne (native service, via the Docker gateway), Daidalos | 60 s | Disk health |
 | `cadvisor` | `cadvisor:8080` | 15 s | Container metrics |
 | `nextcloud` | `nextcloud-exporter:9205` | 15 s | |
@@ -68,7 +68,8 @@ All scripts write atomically: output goes to a `.tmp` file first, then `mv` repl
 | `fan.prom` | Mnemosyne | `fan-metrics.sh` | systemd timer, every 30 s |
 | `rack_display.prom` | Mnemosyne | Rack display client (`rack-display-client.service`) | While the client runs |
 | `tailscale.prom` | Mnemosyne | `tailscale-metrics.sh` | Root cron, every 30 s |
-| `system_update.prom` | Every server | `system-update` | Each run (monthly window) |
+| `system_update.prom` | Every server, Pandora | `system-update` | Each run (monthly window; Pandora on demand) |
+| `apt.prom` | Every server | `apt_info.py` from `prometheus-node-exporter-collectors` (`shared/README.md`) | `prometheus-node-exporter-apt.timer`, every 15 min |
 | `viessmann.prom` | Hephaestus | `viessmann-exporter.sh` | Root cron, every minute |
 | `desk_display.prom` | Eos | Desk client | Every 60 s |
 | `network_quality.prom` | The host running the test | `network-quality.sh` | By hand |
@@ -176,7 +177,7 @@ Dashboard JSON files are versioned in `mnemosyne/stacks/monitoring/grafana/dashb
 
 ## Alert rules
 
-81 rules in 16 groups, all evaluated by Prometheus. The rule names, expressions and thresholds live only in the rule files.
+82 rules in 17 groups, all evaluated by Prometheus. The rule names, expressions and thresholds live only in the rule files.
 
 | File | Group | Covers | Rules |
 |---|---|---|---|
@@ -191,6 +192,7 @@ Dashboard JSON files are versioned in `mnemosyne/stacks/monitoring/grafana/dashb
 | `alerts.yml` | `netatmo` | Netatmo Exporter without data | 1 |
 | `alerts.yml` | `disk-health` | SMART and NVMe health, disk temperatures, smartctl Exporter and coverage | 18 |
 | `alerts.yml` | `rack-display` | Rack display client down or stale | 2 |
+| `alerts.yml` | `desk-display` | Eos desk client not writing its metrics, unless the panel is switched off on purpose | 1 |
 | `alerts.yml` | `network-health` | Every server: ping loss toward the gateway or the internet, failing DNS lookups (Pi-hole, system resolver), `network-health` not running | 3 |
 | `backup-alerts.yml` | `backup` | Local backup, verification, restic offsite and maintenance, their units, backup disk space | 22 |
 | `backup-alerts.yml` | `textfile` | Stale `.prom` files, textfile collector errors | 2 |

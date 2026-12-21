@@ -151,6 +151,7 @@ The desk client itself serves no port: it reads Prometheus, Alertmanager and the
 | AstraeusNX | Open WebUI | `8080` | `astraeus_nx/stacks/ollama/`, host network |
 | AstraeusNX, Windows boot | Windows Exporter | `9182` | Scraped as job `windows` |
 | Proteus (`192.168.1.x`) | Node Exporter | `9100` | Scraped by Prometheus on Mnemosyne |
+| Pandora (`100.x.x.x`, Tailscale) | Node Exporter | `9100` | Tailscale IP only (`pandora/README.md`), scraped by Prometheus on Mnemosyne |
 
 ---
 
@@ -190,6 +191,7 @@ Every proxied `.home` site resolves to Zephyros (`192.168.1.11`) → Zephyros Ca
 | Jellyfin library | `/mnt/media/library/` (WD My Passport) | Mnemosyne |
 | Calibre library | `/mnt/codex/calibre-library/Library/` | Mnemosyne |
 | Syncthing vault | `/mnt/codex/syncthing/obsidian/` | Mnemosyne |
+| Claude Code auto-memory | `/mnt/codex/syncthing/claude/memory/<name>/` | Mnemosyne |
 | Wakapi data | `/mnt/codex/wakapi/` | Mnemosyne |
 | Alertmanager data | `/mnt/codex/alertmanager/` | Mnemosyne |
 | Netatmo token | `/mnt/codex/netatmo-exporter/` | Mnemosyne |
